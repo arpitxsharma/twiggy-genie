@@ -207,7 +207,7 @@ To publish publicly:
 2. Deploy `render.yaml` on Render (set `CORS_ORIGINS` to your Vercel URL, and optionally `GEMINI_API_KEY` for live Gemini function calling).
 3. Deploy `frontend/` on Vercel with `VITE_API_BASE_URL` set to your Render HTTPS URL.
 
-*Live Deployment URLs:* Pending external GitHub/Render/Vercel account authorization (not fabricated).
+*Live URLs:* Add your Render backend URL, `/mcp` endpoint, and Vercel frontend URL here after deploying.
 
 ---
 
