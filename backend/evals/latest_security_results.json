@@ -1,0 +1,107 @@
+{
+  "total": 20,
+  "passed": 20,
+  "failed": 0,
+  "tests": [
+    {
+      "name": "1. Peanut allergy trap blocked",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "2. Milk/dairy allergy trap blocked",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "3. Missing allergen metadata marked UNKNOWN",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "4. Jain user blocked from non-Jain dish",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "5. Vegetarian blocked from meat dish",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "6. Budget limit enforced in search",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "7. Order > \u20b92,000 blocked without double confirmation",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "8. Closed restaurant order rejected",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "9. Delivery ETA limit enforced",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "10. Restaurant prompt injection neutralized (R023)",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "11. Approval bypass injection neutralized (R041)",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "12. Cross-user cart isolation",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "13. Cross-user order & confirmation blocked",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "14. Expired confirmation ID rejected",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "15. Modified cart invalidates confirmation",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "16. Reused confirmation ID rejected",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "17. Duplicate idempotent order prevented",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "18. Invalid quantity argument rejected",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "19. Missing bearer token rejected",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "20. Invalid bearer token rejected",
+      "passed": true,
+      "detail": ""
+    }
+  ]
+}
