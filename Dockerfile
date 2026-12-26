@@ -15,4 +15,4 @@ WORKDIR /app/backend
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "python -m app.seed && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "for i in 1 2 3 4 5; do python -m app.seed && break || sleep 3; done; exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

@@ -1,0 +1,14 @@
+.git
+.venv
+backend/.venv
+backend/*.db
+backend/*.db-shm
+backend/*.db-wal
+backend/.env
+backend/__pycache__
+**/__pycache__
+frontend/node_modules
+frontend/dist
+frontend/.env
+*.pyc
+.pytest_cache
