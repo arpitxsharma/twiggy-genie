@@ -109,6 +109,9 @@ export interface Cart {
   total_amount: number
   estimated_eta_minutes: number
   eta_source: string
+  user_budget?: number
+  exceeds_user_budget?: boolean
+  budget_warning?: string | null
   requires_high_value_confirmation: boolean
 }
 
@@ -126,6 +129,9 @@ export interface OrderPreview {
   eta_source: string
   delivery_address: string
   expires_at: string
+  user_budget?: number
+  exceeds_user_budget?: boolean
+  budget_warning?: string | null
   requires_high_value_confirmation: boolean
   high_value_message: string | null
   safety_summary: string[]

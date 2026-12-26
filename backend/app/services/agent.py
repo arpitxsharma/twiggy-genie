@@ -111,11 +111,43 @@ def _trace_call(tool_calls: list[dict[str, Any]], name: str, args: dict[str, Any
     return result
 
 
+def _normalize_hinglish(text: str) -> str:
+    """
+    Bonus feature: Lightweight deterministic Hinglish-to-English constraint normalization
+    so Hindi-English food requests work reliably in both deterministic and LLM modes.
+    """
+    s = text.lower().strip()
+    replacements = [
+        (r"\b(\d{2,5})\s*ke\s*andar\b", r"under \1"),
+        (r"\b(\d{2,5})\s*se\s*kam\b", r"under \1"),
+        (r"\b(\d{1,3})\s*(?:min|mins|minute|minutes)\s*mein\b", r"in \1 minutes"),
+        (r"\b(?:kam\s+teekha|halka|mild\s+chahiye)\b", "less spicy"),
+        (r"\b(?:teekha|chatpata|masaledar|mirchi)\b", "spicy"),
+        (r"\b(?:bina|mat\s+daalna|mat\s+dalo)\s+(peanuts?|moongfali)\b", "no peanut"),
+        (r"\b(?:moongfali)\s*(?:mat\s+daalna|nahi|bina)\b", "no peanut"),
+        (r"\b(?:bina|nahi|mat\s+daalna)\s+(doodh|dairy|milk)\b", "no dairy"),
+        (r"\b(?:bina|nahi|mat\s+daalna)\s+(anda|egg)\b", "no egg"),
+        (r"\b(?:shakahari|pure\s+veg)\b", "vegetarian"),
+        (r"\b(?:kuch\s+achha|batao\s+kya\s+khaun|bhook\s+lagi\s+hai|bhookh\s+lagi)\b", "something nice"),
+        (r"\b(?:do\s+plate|do\s+kar\s+do|2\s+kar\s+do)\b", "make it two"),
+        (r"\b(?:ek\s+hata\s+do|remove\s+one)\b", "remove one"),
+        (r"\b(?:mera\s+cart\s+dikhao|cart\s+dikhao)\b", "view cart"),
+        (r"\b(?:order\s+dikhao|track\s+karo|kahan\s+pahuncha)\b", "track order"),
+        (r"\b(?:cancel\s+karo|cancel\s+kar\s+do)\b", "cancel order"),
+        (r"\b(?:checkout\s+karo|bill\s+dikhao|preview\s+dikhao)\b", "preview order"),
+        (r"\bmeetha\b", "dessert"),
+        (r"\bkhana\b", "food"),
+    ]
+    for pat, repl in replacements:
+        s = re.sub(pat, repl, s)
+    return s
+
+
 def extract_constraints_from_text(
     text: str,
     prev_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    low = text.lower().strip()
+    low = _normalize_hinglish(text)
     ctx = dict(prev_context or {})
 
     # Budget extraction ("under 300", "below ₹350", "within rs 200", "max 400")
@@ -324,7 +356,7 @@ def _run_deterministic_agent(
     t0 = time.perf_counter()
     tool_calls: list[dict[str, Any]] = []
     safety_alerts: list[str] = []
-    low = message.lower().strip()
+    low = _normalize_hinglish(message)
     ctx = dict(conv.context_json or {})
 
     # 1. Explicit UI approval action (human-in-the-loop button)
@@ -483,7 +515,28 @@ def _run_deterministic_agent(
             latency_ms=round((time.perf_counter() - t0) * 1000, 1),
         )
 
-    # 7. Direct multi-turn add / quantity update ("add two", "make it two", "add D0001")
+    # 7b. Multi-turn cart edit: remove one / change quantity
+    if any(p in low for p in ["remove one", "decrease", "minus one"]) or re.search(r"\b(?:change|set|update)\s+(?:qty|quantity)\s+(?:to\s+)?(\d{1,2})\b", low):
+        if current_cart["items"]:
+            target_item = current_cart["items"][-1]
+            m_set = re.search(r"\b(?:change|set|update)\s+(?:qty|quantity)\s+(?:to\s+)?(\d{1,2})\b", low)
+            new_qty = int(m_set.group(1)) if m_set else max(0, target_item["quantity"] - 1)
+            from app.services.mcp_tools import tool_update_cart_quantity
+            upd_res = _trace_call(
+                tool_calls, "update_cart", {"dish_id": target_item["dish_id"], "quantity": new_qty},
+                lambda: tool_update_cart_quantity(db, user, dish_id=target_item["dish_id"], quantity=new_qty, channel="agent"),
+            )
+            if upd_res.get("ok"):
+                cart = upd_res["cart"]
+                action_txt = "Removed" if new_qty == 0 else f"Updated **{target_item['dish_name']}** to **{new_qty}×**"
+                return AgentTurnResult(
+                    reply=f"{action_txt}. Cart total: **₹{cart['total_amount']}** (old previews invalidated — run **preview order** when ready).",
+                    agent_mode="deterministic_nlu", conversation_id=conv.id,
+                    tool_calls=tool_calls, cart=cart,
+                    latency_ms=round((time.perf_counter() - t0) * 1000, 1),
+                )
+
+    # 7c. Multi-turn add / quantity update ("add two", "make it two", "add D0001")
     m_did = re.search(r"\b(D\d{4})\b", message, re.I)
     if m_did and ("add" in low or "order" in low or "want" in low):
         qty = new_ctx.get("requested_quantity", 1)

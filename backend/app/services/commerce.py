@@ -585,6 +585,13 @@ def build_cart_out(db: Session, user: User) -> CartOut:
     else:
         est_eta = 0
 
+    exceeds_budget = bool(user.budget and total > user.budget)
+    budget_warning = (
+        f"Budget alert: Cart total ₹{total} exceeds your profile budget of ₹{user.budget} by ₹{total - user.budget}."
+        if exceeds_budget
+        else None
+    )
+
     return CartOut(
         cart_id=cart.id,
         user_id=user.id,
@@ -599,6 +606,9 @@ def build_cart_out(db: Session, user: User) -> CartOut:
         total_amount=total,
         estimated_eta_minutes=est_eta,
         eta_source=eta_source,
+        user_budget=user.budget,
+        exceeds_user_budget=exceeds_budget,
+        budget_warning=budget_warning,
         requires_high_value_confirmation=total > settings.high_value_threshold_inr,
     )
 
@@ -683,6 +693,9 @@ def create_order_preview(db: Session, user: User, *, channel: str = "api") -> Or
         detail={"confirmation_id": conf_id, "total_amount": cart_out.total_amount, "high_value": high_val},
     )
 
+    if cart_out.budget_warning:
+        safety_summary.append(cart_out.budget_warning)
+
     return OrderPreviewOut(
         confirmation_id=conf_id,
         cart_version=cart_out.version,
@@ -697,11 +710,15 @@ def create_order_preview(db: Session, user: User, *, channel: str = "api") -> Or
         eta_source=cart_out.eta_source,
         delivery_address=user.address,
         expires_at=expires_at,
+        user_budget=cart_out.user_budget,
+        exceeds_user_budget=cart_out.exceeds_user_budget,
+        budget_warning=cart_out.budget_warning,
         requires_high_value_confirmation=high_val,
         high_value_message=high_val_msg,
         safety_summary=safety_summary,
         message=(
             f"Order preview ready for ₹{cart_out.total_amount} (ETA ~{cart_out.estimated_eta_minutes}m). "
+            + (cart_out.budget_warning + " " if cart_out.budget_warning else "")
             + (high_val_msg + " " if high_val_msg else "")
             + f"Approve confirmation ID {conf_id} before expiry to place the order."
         ),

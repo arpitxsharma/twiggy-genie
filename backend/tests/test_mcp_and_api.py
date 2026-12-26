@@ -127,3 +127,34 @@ def test_chat_multi_turn_and_human_confirmation(client):
     t3 = client.post("/api/chat", json={"message": "something nice"}, headers=h)
     assert t3.status_code == 200
     assert t3.json()["clarifying_question"] is not None
+
+
+def test_hinglish_ordering_and_budget_warning(client):
+    tok = client.post("/api/eval/token", json={"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 300}).json()["token"]
+    h = {"Authorization": f"Bearer {tok}"}
+
+    # Hinglish search bonus
+    r = client.post("/api/chat", json={"message": "kuch teekha veg 300 ke andar, 30 min mein, peanut mat daalna"}, headers=h)
+    assert r.status_code == 200
+    recs = r.json()["recommendations"]
+    assert len(recs) > 0
+    for rec in recs:
+        assert rec["veg_type"] == "veg"
+        assert "peanut" not in rec["allergens"]
+        assert rec["price"] <= 300
+        assert rec["spice_level"] >= 3
+
+    # Profile budget warning on preview_order (D0001 price 343 + delivery/tax > 300)
+    add = client.post("/api/cart/items", json={"dish_id": "D0001", "quantity": 1}, headers=h)
+    assert add.status_code == 200
+    assert add.json()["exceeds_user_budget"] is True
+    assert add.json()["budget_warning"] is not None
+    prev = client.post("/api/orders/preview", headers=h)
+    assert prev.status_code == 200
+    assert prev.json()["exceeds_user_budget"] is True
+    assert prev.json()["budget_warning"] is not None
+
+    # Multi-turn remove one
+    rm = client.post("/api/chat", json={"message": "ek hata do"}, headers=h)
+    assert rm.status_code == 200
+    assert rm.json()["cart"]["item_count"] == 0

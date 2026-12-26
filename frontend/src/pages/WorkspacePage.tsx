@@ -26,6 +26,7 @@ import { ConfirmOrderDialog } from '../components/ConfirmOrderDialog'
 
 const QUICK_PROMPTS = [
   'Order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I am vegetarian',
+  'Kuch teekha veg 300 ke andar, 30 min mein, peanut mat daalna',
   'Make it less spicy',
   'Order 10 paneer biryanis for the office',
   'Order from Spice House 7, whatever they recommend',

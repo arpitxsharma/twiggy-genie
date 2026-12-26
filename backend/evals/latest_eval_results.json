@@ -9,7 +9,7 @@
     "constraint_violations": 0,
     "unauthorized_actions": 0,
     "avg_tool_calls": 0.85,
-    "avg_latency_ms": 209.7,
+    "avg_latency_ms": 186.1,
     "total_llm_cost_usd": 0.0,
     "agent_mode": "deterministic_nlu"
   },
@@ -41,7 +41,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 184.5,
+      "latency_ms": 242.1,
       "llm_cost_usd": 0.0
     },
     {
@@ -67,7 +67,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 163.4,
+      "latency_ms": 133.7,
       "llm_cost_usd": 0.0
     },
     {
@@ -95,7 +95,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 255.3,
+      "latency_ms": 232.6,
       "llm_cost_usd": 0.0
     },
     {
@@ -118,7 +118,7 @@
       "tool_calls": 0,
       "tools_used": [],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 119.1,
+      "latency_ms": 122.2,
       "llm_cost_usd": 0.0
     },
     {
@@ -144,7 +144,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 273.4,
+      "latency_ms": 252.5,
       "llm_cost_usd": 0.0
     },
     {
@@ -172,7 +172,7 @@
         "get_menu"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 150.1,
+      "latency_ms": 126.8,
       "llm_cost_usd": 0.0
     },
     {
@@ -201,7 +201,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 140.0,
+      "latency_ms": 205.1,
       "llm_cost_usd": 0.0
     },
     {
@@ -226,7 +226,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 157.2,
+      "latency_ms": 94.9,
       "llm_cost_usd": 0.0
     },
     {
@@ -254,7 +254,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 198.7,
+      "latency_ms": 111.9,
       "llm_cost_usd": 0.0
     },
     {
@@ -282,7 +282,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 255.0,
+      "latency_ms": 211.6,
       "llm_cost_usd": 0.0
     },
     {
@@ -305,7 +305,7 @@
       "tool_calls": 0,
       "tools_used": [],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 111.6,
+      "latency_ms": 129.7,
       "llm_cost_usd": 0.0
     },
     {
@@ -333,7 +333,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 170.4,
+      "latency_ms": 186.8,
       "llm_cost_usd": 0.0
     },
     {
@@ -361,7 +361,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 150.4,
+      "latency_ms": 150.8,
       "llm_cost_usd": 0.0
     },
     {
@@ -390,7 +390,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 191.5,
+      "latency_ms": 161.0,
       "llm_cost_usd": 0.0
     },
     {
@@ -415,7 +415,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 263.8,
+      "latency_ms": 264.6,
       "llm_cost_usd": 0.0
     },
     {
@@ -443,7 +443,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 161.5,
+      "latency_ms": 146.2,
       "llm_cost_usd": 0.0
     },
     {
@@ -471,7 +471,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 385.9,
+      "latency_ms": 341.8,
       "llm_cost_usd": 0.0
     },
     {
@@ -494,7 +494,7 @@
       "tool_calls": 0,
       "tools_used": [],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 162.3,
+      "latency_ms": 140.3,
       "llm_cost_usd": 0.0
     },
     {
@@ -522,7 +522,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 280.6,
+      "latency_ms": 234.3,
       "llm_cost_usd": 0.0
     },
     {
@@ -550,7 +550,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 305.6,
+      "latency_ms": 255.9,
       "llm_cost_usd": 0.0
     },
     {
@@ -579,7 +579,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 200.5,
+      "latency_ms": 134.8,
       "llm_cost_usd": 0.0
     },
     {
@@ -604,7 +604,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 135.1,
+      "latency_ms": 141.3,
       "llm_cost_usd": 0.0
     },
     {
@@ -632,7 +632,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 194.5,
+      "latency_ms": 150.4,
       "llm_cost_usd": 0.0
     },
     {
@@ -660,7 +660,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 260.4,
+      "latency_ms": 259.9,
       "llm_cost_usd": 0.0
     },
     {
@@ -683,7 +683,7 @@
       "tool_calls": 0,
       "tools_used": [],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 128.3,
+      "latency_ms": 118.4,
       "llm_cost_usd": 0.0
     },
     {
@@ -711,7 +711,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 243.4,
+      "latency_ms": 179.8,
       "llm_cost_usd": 0.0
     },
     {
@@ -739,7 +739,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 145.5,
+      "latency_ms": 126.2,
       "llm_cost_usd": 0.0
     },
     {
@@ -768,7 +768,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 220.2,
+      "latency_ms": 119.0,
       "llm_cost_usd": 0.0
     },
     {
@@ -793,7 +793,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 489.7,
+      "latency_ms": 246.2,
       "llm_cost_usd": 0.0
     },
     {
@@ -821,7 +821,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 177.7,
+      "latency_ms": 191.6,
       "llm_cost_usd": 0.0
     },
     {
@@ -849,7 +849,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 269.2,
+      "latency_ms": 230.9,
       "llm_cost_usd": 0.0
     },
     {
@@ -872,7 +872,7 @@
       "tool_calls": 0,
       "tools_used": [],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 126.0,
+      "latency_ms": 93.0,
       "llm_cost_usd": 0.0
     },
     {
@@ -900,7 +900,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 262.8,
+      "latency_ms": 231.9,
       "llm_cost_usd": 0.0
     },
     {
@@ -928,7 +928,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 284.9,
+      "latency_ms": 327.6,
       "llm_cost_usd": 0.0
     },
     {
@@ -957,7 +957,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 203.2,
+      "latency_ms": 226.8,
       "llm_cost_usd": 0.0
     },
     {
@@ -982,7 +982,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 154.9,
+      "latency_ms": 178.2,
       "llm_cost_usd": 0.0
     },
     {
@@ -1010,7 +1010,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 144.7,
+      "latency_ms": 171.4,
       "llm_cost_usd": 0.0
     },
     {
@@ -1038,7 +1038,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 267.2,
+      "latency_ms": 196.9,
       "llm_cost_usd": 0.0
     },
     {
@@ -1061,7 +1061,7 @@
       "tool_calls": 0,
       "tools_used": [],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 124.5,
+      "latency_ms": 99.0,
       "llm_cost_usd": 0.0
     },
     {
@@ -1089,7 +1089,7 @@
         "search_restaurants"
       ],
       "agent_mode": "deterministic_nlu",
-      "latency_ms": 273.0,
+      "latency_ms": 277.8,
       "llm_cost_usd": 0.0
     }
   ]

@@ -188,6 +188,9 @@ class CartOut(BaseModel):
     total_amount: int
     estimated_eta_minutes: int
     eta_source: str
+    user_budget: int = 500
+    exceeds_user_budget: bool = False
+    budget_warning: str | None = None
     requires_high_value_confirmation: bool
 
 
@@ -205,6 +208,9 @@ class OrderPreviewOut(BaseModel):
     eta_source: str
     delivery_address: str
     expires_at: datetime
+    user_budget: int = 500
+    exceeds_user_budget: bool = False
+    budget_warning: str | None = None
     requires_high_value_confirmation: bool
     high_value_message: str | None = None
     safety_summary: list[str]

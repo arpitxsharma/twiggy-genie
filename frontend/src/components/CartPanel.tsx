@@ -124,6 +124,13 @@ export function CartPanel({ cart, busy, onUpdateQty, onClear, onPreview }: Props
               <span>₹{cart.total_amount}</span>
             </div>
 
+            {cart.budget_warning && (
+              <div className="flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] font-medium text-amber-900">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+                <span>{cart.budget_warning}</span>
+              </div>
+            )}
+
             {cart.requires_high_value_confirmation && (
               <div className="flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] font-medium text-amber-900">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
