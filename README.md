@@ -207,7 +207,14 @@ To publish publicly:
 2. Deploy `render.yaml` on Render (set `CORS_ORIGINS` to your Vercel URL, and optionally `GEMINI_API_KEY` for live Gemini function calling).
 3. Deploy `frontend/` on Vercel with `VITE_API_BASE_URL` set to your Render HTTPS URL.
 
-*Live URLs:* Add your Render backend URL, `/mcp` endpoint, and Vercel frontend URL here after deploying.
+### Live Public Deployment (Railway + PostgreSQL)
+
+- **Web Application**: https://twiggy-genie-web-production-484a540b.up.railway.app
+- **Commerce API**: https://twiggy-genie-api-production-018226da.up.railway.app
+- **Health Check**: https://twiggy-genie-api-production-018226da.up.railway.app/health
+- **OpenAPI Docs**: https://twiggy-genie-api-production-018226da.up.railway.app/docs
+- **Remote MCP Endpoint (Streamable HTTP)**: `https://twiggy-genie-api-production-018226da.up.railway.app/mcp`
+- **Eval Token Endpoint**: `POST https://twiggy-genie-api-production-018226da.up.railway.app/api/eval/token`
 
 ---
 

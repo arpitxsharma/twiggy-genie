@@ -6,7 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
 COPY backend/requirements.txt ./backend/requirements.txt
-RUN pip install --no-cache-dir -r ./backend/requirements.txt psycopg2-binary
+RUN pip install --no-cache-dir -r ./backend/requirements.txt "psycopg[binary]"
 
 COPY data ./data
 COPY backend ./backend

@@ -9,8 +9,9 @@ RUN npm run build
 
 FROM nginx:1.27-alpine
 ENV PORT=8080
+ENV NGINX_ENVSUBST_FILTER=PORT
 COPY --from=build /app/dist /usr/share/nginx/html
-RUN printf 'server {\n\
+RUN mkdir -p /etc/nginx/templates && printf 'server {\n\
   listen ${PORT};\n\
   server_name _;\n\
   root /usr/share/nginx/html;\n\
