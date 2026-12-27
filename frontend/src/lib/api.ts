@@ -105,12 +105,13 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  restaurants: (params?: { city?: string; cuisine?: string; q?: string; only_open?: boolean }) => {
+  restaurants: (params?: { city?: string; cuisine?: string; q?: string; only_open?: boolean; limit?: number }) => {
     const qs = new URLSearchParams()
     if (params?.city) qs.set('city', params.city)
     if (params?.cuisine) qs.set('cuisine', params.cuisine)
     if (params?.q) qs.set('q', params.q)
     if (params?.only_open) qs.set('only_open', 'true')
+    if (params?.limit) qs.set('limit', String(params.limit))
     const suffix = qs.toString() ? `?${qs.toString()}` : ''
     return request<Restaurant[]>(`/api/restaurants${suffix}`)
   },

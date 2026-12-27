@@ -117,7 +117,7 @@ async def chat_stream(
     db: Session = Depends(get_db),
 ):
     async def event_gen():
-        yield f"data: {json.dumps({'type': 'status', 'text': 'Analyzing constraints & calling MCP tools...'})}\n\n"
+        yield f"data: {json.dumps({'type': 'status', 'text': 'Finding restaurants'})}\n\n"
         res = await run_agent_turn(
             db,
             user,

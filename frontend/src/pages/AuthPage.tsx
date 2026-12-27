@@ -1,8 +1,9 @@
 import React, { useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Eye, EyeOff, ShieldCheck, AlertCircle } from 'lucide-react'
+import { Eye, EyeOff, Sparkles, AlertCircle } from 'lucide-react'
 import { useAuth } from '../lib/auth'
 import { ApiError } from '../lib/api'
+import { formatAllergenLabel } from '../lib/friendly'
 
 const CITIES = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', 'Pune']
 const ALLERGENS = ['peanut', 'dairy', 'gluten', 'soy', 'tree_nut', 'egg', 'shellfish']
@@ -43,7 +44,7 @@ export function AuthPage() {
         await signup({
           email,
           password,
-          name: name || 'Twiggy User',
+          name: name || 'Twiggy Guest',
           diet,
           allergens,
           city,
@@ -55,14 +56,14 @@ export function AuthPage() {
       navigate('/app')
     } catch (err) {
       if (err instanceof ApiError) setError(err.message)
-      else setError('Something went wrong. Please try again.')
+      else setError('Could not sign you in right now. Please try again.')
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <div className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-lg items-center px-4 py-12">
+    <div className="mx-auto flex min-h-[calc(100dvh-4rem)] max-w-lg items-center px-4 py-10 sm:py-14">
       <div className="card w-full p-6 sm:p-8">
         <div className="mb-6 flex rounded-xl bg-ink-100 p-1">
           <button
@@ -92,12 +93,12 @@ export function AuthPage() {
         </div>
 
         <h1 className="font-display text-2xl font-extrabold text-ink-950">
-          {mode === 'login' ? 'Welcome back' : 'Create your safe dining profile'}
+          {mode === 'login' ? 'Welcome back' : 'Set up your food profile'}
         </h1>
         <p className="mt-1 text-sm text-ink-500">
           {mode === 'login'
-            ? 'Your carts, orders, and dietary guardrails are isolated to your account.'
-            : 'Genie enforces your diet and allergen rules on every API & MCP call.'}
+            ? 'Sign in to view your cart, saved preferences, and past orders.'
+            : 'Tell us what you eat and avoid so Genie recommends the right meals.'}
         </p>
 
         {error && (
@@ -114,7 +115,7 @@ export function AuthPage() {
           {mode === 'signup' && (
             <div>
               <label htmlFor="auth-name" className="mb-1 block text-xs font-semibold text-ink-700">
-                Full name
+                Your name
               </label>
               <input
                 id="auth-name"
@@ -178,10 +179,10 @@ export function AuthPage() {
 
           {mode === 'signup' && (
             <>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label htmlFor="auth-diet" className="mb-1 block text-xs font-semibold text-ink-700">
-                    Dietary preference
+                    Food preference
                   </label>
                   <select
                     id="auth-diet"
@@ -219,7 +220,7 @@ export function AuthPage() {
 
               <div>
                 <span className="mb-1.5 block text-xs font-semibold text-ink-700">
-                  Allergens to strictly block
+                  Any allergies we should avoid? (optional)
                 </span>
                 <div className="flex flex-wrap gap-1.5">
                   {ALLERGENS.map((a) => {
@@ -229,23 +230,23 @@ export function AuthPage() {
                         key={a}
                         type="button"
                         onClick={() => toggleAllergen(a)}
-                        className={`rounded-full border px-2.5 py-1 text-xs font-semibold capitalize transition ${
+                        className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
                           active
                             ? 'border-rose-300 bg-rose-50 text-rose-700'
                             : 'border-ink-200 bg-white text-ink-600 hover:bg-ink-50'
                         }`}
                       >
-                        {a.replace('_', ' ')}
+                        {formatAllergenLabel(a)}
                       </button>
                     )
                   })}
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label htmlFor="auth-budget" className="mb-1 block text-xs font-semibold text-ink-700">
-                    Default budget (₹)
+                    Usual meal budget (₹)
                   </label>
                   <input
                     id="auth-budget"
@@ -259,7 +260,7 @@ export function AuthPage() {
                 </div>
                 <div>
                   <label htmlFor="auth-spice" className="mb-1 block text-xs font-semibold text-ink-700">
-                    Spice pref ({spice}/5)
+                    Spice preference ({spice}/5)
                   </label>
                   <input
                     id="auth-spice"
@@ -289,9 +290,9 @@ export function AuthPage() {
             </>
           )}
 
-          <button type="submit" disabled={busy} className="btn-primary w-full py-3">
-            <ShieldCheck className="h-4 w-4" />
-            {busy ? 'Please wait...' : mode === 'login' ? 'Sign in securely' : 'Create account'}
+          <button type="submit" disabled={busy} className="btn-primary w-full rounded-xl py-3">
+            <Sparkles className="h-4 w-4" />
+            {busy ? 'Please wait...' : mode === 'login' ? 'Sign in' : 'Create account & start ordering'}
           </button>
         </form>
       </div>

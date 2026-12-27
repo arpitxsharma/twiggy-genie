@@ -1,12 +1,22 @@
 import React, { useState } from 'react'
-import { Save, CheckCircle2, ShieldCheck } from 'lucide-react'
+import { Save, CheckCircle2, UserCircle2 } from 'lucide-react'
 import { useAuth } from '../lib/auth'
 import { api, ApiError } from '../lib/api'
+import { formatAllergenLabel } from '../lib/friendly'
 import type { DietType } from '../types'
 
 const CITIES = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', 'Pune']
 const ALLERGENS = ['peanut', 'dairy', 'gluten', 'soy', 'tree_nut', 'egg', 'shellfish']
-const CUISINES = ['South Indian', 'North Indian', 'Chinese', 'Biryani', 'Healthy', 'Street Food', 'Seafood', 'Desserts']
+const CUISINES = [
+  'South Indian',
+  'North Indian',
+  'Chinese',
+  'Biryani',
+  'Healthy',
+  'Street Food',
+  'Seafood',
+  'Desserts',
+]
 
 export function ProfilePage() {
   const { user, setUserDirect } = useAuth()
@@ -45,52 +55,72 @@ export function ProfilePage() {
       setUserDirect(updated)
       setSaved(true)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to update profile.')
+      setError(err instanceof ApiError ? err.message : 'Could not save your preferences.')
     } finally {
       setSaving(false)
     }
   }
 
   return (
-    <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6">
+    <div className="mx-auto max-w-3xl px-4 pb-24 pt-5 sm:px-6 md:pb-10">
       <div className="mb-6">
-        <h1 className="font-display text-2xl font-extrabold text-ink-950">Profile &amp; Safety Guardrails</h1>
-        <p className="text-sm text-ink-500">
-          Changes here immediately apply to both Genie Chat and external MCP tool calls using your account token.
+        <h1 className="font-display text-2xl font-extrabold text-ink-950 sm:text-3xl">
+          Your Preferences
+        </h1>
+        <p className="mt-1 text-sm text-ink-500">
+          Save your diet, allergies, address, and favourite cuisines so Genie personalises every
+          suggestion automatically.
         </p>
       </div>
 
-      <form onSubmit={handleSave} className="card space-y-5 p-6">
-        <div className="flex items-center gap-2 rounded-xl border border-verified-100 bg-verified-50 px-3.5 py-2.5 text-xs font-semibold text-verified-700">
-          <ShieldCheck className="h-4 w-4 shrink-0" />
-          Signed in as <span className="font-mono">{user?.email}</span>
+      <form onSubmit={handleSave} className="card space-y-5 p-5 sm:p-6">
+        <div className="flex items-center gap-2.5 rounded-xl bg-warm-50 px-3.5 py-2.5 text-xs font-semibold text-ink-700">
+          <UserCircle2 className="h-4 w-4 shrink-0 text-brand-600" />
+          <span>Signed in as {user?.email}</span>
         </div>
 
         {error && (
-          <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700">
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700"
+          >
             {error}
           </div>
         )}
 
         {saved && (
-          <div role="status" className="flex items-center gap-2 rounded-xl border border-verified-100 bg-verified-50 px-3.5 py-2.5 text-sm font-semibold text-verified-700">
+          <div
+            role="status"
+            className="flex items-center gap-2 rounded-xl border border-verified-100 bg-verified-50 px-3.5 py-2.5 text-sm font-semibold text-verified-700"
+          >
             <CheckCircle2 className="h-4 w-4" />
-            Profile saved and active across all MCP tools.
+            Preferences saved! Genie will use them on your next search.
           </div>
         )}
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
             <label htmlFor="p-name" className="mb-1 block text-xs font-semibold text-ink-700">
-              Name
+              Your name
             </label>
-            <input id="p-name" value={name} onChange={(e) => setName(e.target.value)} className="input-field" required />
+            <input
+              id="p-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="input-field"
+              required
+            />
           </div>
           <div>
             <label htmlFor="p-diet" className="mb-1 block text-xs font-semibold text-ink-700">
-              Diet restriction (hard guardrail)
+              Food preference
             </label>
-            <select id="p-diet" value={diet} onChange={(e) => setDiet(e.target.value as DietType)} className="input-field">
+            <select
+              id="p-diet"
+              value={diet}
+              onChange={(e) => setDiet(e.target.value as DietType)}
+              className="input-field"
+            >
               <option value="veg">Vegetarian</option>
               <option value="jain">Jain</option>
               <option value="eggetarian">Eggetarian</option>
@@ -101,7 +131,7 @@ export function ProfilePage() {
 
         <div>
           <span className="mb-1.5 block text-xs font-semibold text-ink-700">
-            Prohibited allergens (hard guardrail)
+            Allergies to avoid
           </span>
           <div className="flex flex-wrap gap-2">
             {ALLERGENS.map((a) => {
@@ -111,13 +141,13 @@ export function ProfilePage() {
                   key={a}
                   type="button"
                   onClick={() => toggle(allergens, a, setAllergens)}
-                  className={`rounded-full border px-3 py-1.5 text-xs font-semibold capitalize transition ${
+                  className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
                     active
                       ? 'border-rose-300 bg-rose-50 text-rose-700'
                       : 'border-ink-200 bg-white text-ink-600 hover:bg-ink-50'
                   }`}
                 >
-                  {a.replace('_', ' ')}
+                  {formatAllergenLabel(a)}
                 </button>
               )
             })}
@@ -129,7 +159,12 @@ export function ProfilePage() {
             <label htmlFor="p-city" className="mb-1 block text-xs font-semibold text-ink-700">
               City
             </label>
-            <select id="p-city" value={city} onChange={(e) => setCity(e.target.value)} className="input-field">
+            <select
+              id="p-city"
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+              className="input-field"
+            >
               {CITIES.map((c) => (
                 <option key={c} value={c}>
                   {c}
@@ -139,7 +174,7 @@ export function ProfilePage() {
           </div>
           <div>
             <label htmlFor="p-budget" className="mb-1 block text-xs font-semibold text-ink-700">
-              Default budget (₹)
+              Usual meal budget (₹)
             </label>
             <input
               id="p-budget"
@@ -157,7 +192,13 @@ export function ProfilePage() {
           <label htmlFor="p-address" className="mb-1 block text-xs font-semibold text-ink-700">
             Delivery address
           </label>
-          <input id="p-address" value={address} onChange={(e) => setAddress(e.target.value)} className="input-field" required />
+          <input
+            id="p-address"
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+            className="input-field"
+            required
+          />
         </div>
 
         <div>
@@ -176,7 +217,9 @@ export function ProfilePage() {
         </div>
 
         <div>
-          <span className="mb-1.5 block text-xs font-semibold text-ink-700">Preferred cuisines</span>
+          <span className="mb-1.5 block text-xs font-semibold text-ink-700">
+            Favourite cuisines
+          </span>
           <div className="flex flex-wrap gap-2">
             {CUISINES.map((c) => {
               const active = cuisines.includes(c)
@@ -198,7 +241,7 @@ export function ProfilePage() {
           </div>
         </div>
 
-        <button type="submit" disabled={saving} className="btn-primary">
+        <button type="submit" disabled={saving} className="btn-primary rounded-xl">
           <Save className="h-4 w-4" />
           {saving ? 'Saving…' : 'Save preferences'}
         </button>

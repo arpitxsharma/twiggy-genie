@@ -68,3 +68,10 @@ dialog[open] {
   background: #cbd5e1;
   border-radius: 999px;
 }
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
