@@ -68,6 +68,10 @@ def tool_search_restaurants(
     nutrition_goals: list[str] | None = None,
     exclude_dish_ids: list[str] | None = None,
     prefer_cheaper: bool = False,
+    preferred_temps: list[str] | None = None,
+    required_tags: list[str] | None = None,
+    avoid_tags: list[str] | None = None,
+    sort_by: str = "relevance",
     limit: int = 10,
     channel: str = "mcp",
 ) -> dict[str, Any]:
@@ -87,6 +91,10 @@ def tool_search_restaurants(
         nutrition_goals=nutrition_goals,
         exclude_dish_ids=exclude_dish_ids,
         prefer_cheaper=prefer_cheaper,
+        preferred_temps=preferred_temps,
+        required_tags=required_tags,
+        avoid_tags=avoid_tags,
+        sort_by=sort_by,
         limit=limit,
         channel=channel,
     )

@@ -20,6 +20,12 @@ from app.services.allergens import (
     normalize_allergen_list,
     strictest_diet,
 )
+from app.services.dish_ontology import (
+    DISH_ONTOLOGY,
+    base_key,
+    get_dish_profile,
+    match_unlisted_food,
+)
 from app.services.injection import wrap_untrusted_data
 from app.services.nutrition import base_dish_name, normalize_nutrition_goals
 from app.services.mcp_tools import (
@@ -144,12 +150,386 @@ def _normalize_hinglish(text: str) -> str:
     return s
 
 
+# Dish patterns ordered longest-first to avoid partial shadows (e.g. "mysore masala dosa" before "dosa")
+ALL_DISH_PATTERNS: list[str] = sorted(
+    set(DISH_ONTOLOGY.keys())
+    | {
+        "chicken biryani", "veg biryani", "dosa", "biryani", "salad", "noodles",
+        "curry", "dessert", "thali", "paratha", "paneer", "chicken", "mutton",
+        "fish", "prawn", "crab", "rice", "idli", "vada", "upma", "khichdi",
+        "chaat", "brownie", "custard", "chikki", "dal", "chole",
+    },
+    key=len,
+    reverse=True,
+)
+
+
+def _normalize_plurals(low: str) -> str:
+    """Normalize common plural dish words so queries like 'dosas', 'biryanis', 'curries' match."""
+    replacements = [
+        (r"\bbiryanis\b", "biryani"),
+        (r"\bdosas\b", "dosa"),
+        (r"\bparathas\b", "paratha"),
+        (r"\bcurries\b", "curry"),
+        (r"\bsalads\b", "salad"),
+        (r"\bbrownies\b", "brownie"),
+        (r"\bthalis\b", "thali"),
+        (r"\bidlis\b", "idli"),
+        (r"\bvadas\b", "vada"),
+        (r"\bprawns\b", "prawn"),
+        (r"\bdesserts\b", "dessert"),
+        (r"\brolls\b", "roll"),
+        (r"\bsnacks\b", "snack"),
+        (r"\bstarters\b", "starter"),
+    ]
+    out = low
+    for pat, repl in replacements:
+        out = re.sub(pat, repl, out)
+    return out
+
+
+def _is_refinement_followup(low: str) -> bool:
+    """True when the user is tweaking the previous search rather than asking for a brand-new food."""
+    patterns = [
+        r"\b(?:less spicy|milder|make it milder|not too spicy|spicier|more spicy|extra spicy|hotter)\b",
+        r"\b(?:cheaper|lower price|less expensive|more affordable|budget friendly|sasta|cheapest)\b",
+        r"\b(?:faster|quicker|quickest|fastest|sooner|less time)\b",
+        r"\b(?:more protein|i want protein|protein rich|actually high|high protein)\b",
+        r"\b(?:don't like|dont like|dislike|not good|something better|show different|different options|other options|something else|not these|none of these|show more|more options|next options|try again|nah|nope|pass|bad options|skip these)\b",
+        r"\b(?:without|no|avoid|remove|ignore|forget|clear)\s+(?:the\s+)?(?:rice|bread|pav|fried|potato|paneer|sweet|sugar|protein|noodles|gravy|dairy|egg|peanut|soy|gluten|shellfish|nuts?)\b",
+        r"\b(?:under|below|within|max|less than)\s*₹?\s*\d{2,5}\b",
+        r"\b(?:in|within|under|below)\s*\d{1,3}\s*(?:min|mins|minute|minutes)\b",
+        r"\b(?:also|instead|only|make it)\b",
+    ]
+    return any(re.search(p, low) for p in patterns)
+
+
+def _describe_intent_label(ctx: dict[str, Any]) -> str:
+    """Build a natural, honest phrase summarizing what the user actually asked for."""
+    bits: list[str] = []
+    temps = ctx.get("preferred_temps") or []
+    tags = ctx.get("required_tags") or []
+    if temps:
+        if "cold" in temps:
+            bits.append("cold dessert" if "dessert" in tags else "cold & refreshing")
+        elif "hot" in temps:
+            if "dessert" in tags:
+                bits.append("warm dessert")
+            elif ctx.get("min_spice") and ctx["min_spice"] >= 4:
+                bits.append("hot & fiery")
+            elif ctx.get("min_spice") and ctx["min_spice"] >= 3:
+                bits.append("hot & spicy")
+            else:
+                bits.append("hot, freshly cooked")
+    elif ctx.get("min_spice"):
+        bits.append("extra spicy" if ctx["min_spice"] >= 4 else "spicy")
+    elif ctx.get("max_spice") is not None and ctx["max_spice"] <= 1:
+        bits.append("mild / non-spicy")
+    elif ctx.get("max_spice") is not None and ctx["max_spice"] <= 2:
+        bits.append("mild")
+
+    tag_labels = {
+        "crispy": "crispy",
+        "creamy": "creamy & rich",
+        "tangy": "tangy",
+        "sweet": "sweet",
+        "dessert": "dessert",
+        "soft": "soft",
+        "steamed": "steamed",
+        "non_fried": "non-fried",
+        "fried": "fried",
+        "grilled": "grilled",
+        "gravy": "gravy / curry",
+        "dry": "dry",
+        "soupy": "soupy / brothy",
+        "light": "light",
+        "fresh": "fresh",
+        "healthy": "healthy",
+        "filling": "filling",
+        "heavy": "hearty & filling",
+        "comfort": "comforting",
+        "easy_digest": "easy-to-digest",
+        "breakfast": "breakfast",
+        "lunch": "lunch",
+        "dinner": "dinner",
+        "snack": "snack",
+        "starter": "starter",
+        "salad": "salad",
+        "quick_bite": "quick bite",
+        "gym": "gym-friendly",
+        "handheld": "handheld",
+        "savory": "savoury",
+    }
+    for t in tags:
+        lbl = tag_labels.get(t, t.replace("_", " "))
+        if lbl in bits or (t in ("hot", "warm", "cold") and temps):
+            continue
+        if t in ("sweet", "dessert") and any("dessert" in b for b in bits):
+            continue
+        if t == "comfort" and "hot, freshly cooked" in bits and "rainy" not in ctx.get("_intent_theme", ""):
+            continue
+        bits.append(lbl)
+
+    if ctx.get("cuisine") and ctx["cuisine"].lower() not in " ".join(bits).lower():
+        bits.append(ctx["cuisine"])
+    if ctx.get("query") and ctx["query"].lower() not in " ".join(bits).lower():
+        bits.append(ctx["query"])
+
+    sort_by = ctx.get("sort_by")
+    if sort_by == "price_asc":
+        bits.append("lowest-price")
+    elif sort_by == "eta_asc":
+        bits.append("fastest-delivery")
+    elif sort_by == "rating_desc":
+        bits.append("top-rated")
+
+    return " · ".join(bits[:4])
+
+
+def _strip_negated_phrases(low: str) -> str:
+    """Remove negated clauses like 'no rice', 'without fried', 'avoid paneer' before positive keyword matching."""
+    return re.sub(
+        r"\b(?:no|without|avoid|skip|not)\s+(?:the\s+|any\s+)?(?:deep\s+fried|fried|oily|rice|bread|pav|roti|paratha|naan|potato|aloo|paneer|sweet|dessert|mithai|noodles?|gravy|curry|seafood|fish|prawn|crab|heavy|spicy|sugar|onion|garlic|dairy|egg|peanut|soy|gluten|shellfish|nuts?)\b",
+        " ",
+        low,
+    )
+
+
 def extract_constraints_from_text(
     text: str,
     prev_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    low = _normalize_hinglish(text)
-    ctx = dict(prev_context or {})
+    raw_low = _normalize_hinglish(text)
+    low = _normalize_plurals(raw_low)
+    pos_low = _strip_negated_phrases(low)
+    prev = dict(prev_context or {})
+    is_refinement = _is_refinement_followup(low)
+
+    ctx = dict(prev)
+
+    # Check multi-word unlisted dishes FIRST (so "paneer tikka" doesn't get swallowed by "paneer"!)
+    exact_listed_multi = any(
+        re.search(rf"\b{re.escape(dp)}\b", pos_low)
+        for dp in DISH_ONTOLOGY.keys()
+        if " " in dp
+    )
+    unlisted_match = None if exact_listed_multi else match_unlisted_food(pos_low)
+
+    # Detect explicit cuisine (use "healthy" as style tag, NOT hard cuisine filter, unless paired with "cuisine"/"bowl"/"restaurant")
+    detected_cuisine: str | None = None
+    for kw, c_name in CUISINE_KEYWORDS.items():
+        if c_name and kw in pos_low:
+            if kw in ("chinese", "south indian", "north indian", "seafood", "street food", "dessert", "biryani"):
+                detected_cuisine = c_name
+                break
+            if kw == "healthy" and re.search(r"\bhealthy\s+(?:cuisine|restaurant|kitchen|place|spots?)\b", pos_low):
+                detected_cuisine = c_name
+                break
+
+    # Detect explicit listed dish query ONLY against positive (non-negated) text
+    # Skip broad cuisine words like "dessert" when already captured as cuisine/tag
+    detected_query: str | None = None
+    if not unlisted_match:
+        for dp in ALL_DISH_PATTERNS:
+            if dp == "dessert":
+                continue
+            if re.search(rf"\b{re.escape(dp)}\b", pos_low):
+                detected_query = dp
+                break
+
+    # Semantic attribute extraction for THIS turn
+    turn_temps: list[str] = []
+    turn_tags: list[str] = []
+    turn_avoid: list[str] = []
+    turn_theme: str = ""
+    turn_sort: str | None = None
+
+    # Temperature ("hot", "warm", "piping hot", "steaming", "garam" vs "cold", "chilled", "cool", "thanda")
+    has_cold = bool(re.search(r"\b(?:cold|chilled|cool|thanda|icy|frozen)\b", pos_low))
+    has_warm_hot = bool(re.search(r"\b(?:hot|hotter|warm|piping\s+hot|steaming|garam|sizzling)\b", pos_low))
+    has_explicit_spicy = bool(re.search(r"\b(?:extra\s+spicy|very\s+spicy|super\s+spicy|fiery|red\s+hot|hot\s+and\s+spicy|hot\s*&\s*spicy|spicy|masaledar|teekha|chatpata|mirchi|tikha)\b", pos_low))
+    has_very_spicy = bool(re.search(r"\b(?:extra\s+spicy|very\s+spicy|super\s+spicy|fiery|red\s+hot|super\s+hot|very\s+hot|hot\s+and\s+spicy|hot\s*&\s*spicy)\b", pos_low))
+
+    if has_cold:
+        turn_temps = ["cold", "room"]
+        turn_theme = "cold"
+    elif has_warm_hot:
+        turn_temps = ["hot", "warm"]
+        turn_theme = "hot"
+
+    # Occasion / weather / body-state intents
+    if re.search(r"\b(?:rainy|monsoon|raining|barish|winter|freezing|chilly\s+weather|cold\s+weather)\b", low):
+        turn_temps = ["hot", "warm"]
+        turn_tags.append("comfort")
+        turn_theme = "rainy_comfort"
+    elif re.search(r"\b(?:summer|sunny|heatwave|humid|refreshing|beat\s+the\s+heat)\b", low):
+        if not has_warm_hot:
+            turn_temps = ["cold", "room"]
+        turn_tags.append("light")
+        turn_theme = "summer_fresh"
+    elif re.search(r"\b(?:sick|fever|flu|cold\s+and\s+cough|upset\s+stomach|stomach\s+ache|unwell|ill|recovering|easy\s+to\s+digest|plain\s+food|light\s+stomach)\b", low):
+        turn_temps = ["hot", "warm"]
+        turn_tags.append("easy_digest")
+        turn_avoid.extend(["fried", "sweet"])
+        turn_theme = "sick_gentle"
+    elif re.search(r"\b(?:gym|workout|post[-\s]?workout|fitness|muscle|lean|clean\s+eating)\b", low):
+        turn_tags.append("healthy")
+        turn_theme = "gym"
+
+    # Negative style / ingredient filters FIRST so they cleanly override conflicting tags
+    neg_tag_map = [
+        (r"\b(?:no|without|avoid|skip|not)\s+(?:the\s+)?rice\b", "rice"),
+        (r"\b(?:no|without|avoid|skip|not)\s+(?:the\s+)?(?:bread|pav|roti|paratha|naan)\b", "bread"),
+        (r"\b(?:no|without|avoid|skip|not)\s+(?:the\s+)?(?:fried|oily|deep\s+fried)\b", "fried"),
+        (r"\b(?:no|without|avoid|skip|not)\s+(?:the\s+)?(?:potato|aloo)\b", "potato"),
+        (r"\b(?:no|without|avoid|skip|not)\s+(?:the\s+)?paneer\b", "paneer"),
+        (r"\b(?:no|without|avoid|skip|not)\s+(?:the\s+)?(?:sweet|dessert|mithai)\b", "dessert"),
+        (r"\b(?:no|without|avoid|skip|not)\s+(?:the\s+)?noodles?\b", "noodles"),
+        (r"\b(?:no|without|avoid|skip|not)\s+(?:the\s+)?(?:gravy|curry)\b", "gravy"),
+        (r"\b(?:no|without|avoid|skip|not)\s+(?:the\s+)?(?:seafood|fish|prawn|crab)\b", "seafood"),
+        (r"\b(?:no|without|avoid|skip|not)\s+(?:the\s+)?(?:heavy|oily)\b", "heavy"),
+    ]
+    for pat, tag in neg_tag_map:
+        if re.search(pat, low) and tag not in turn_avoid:
+            turn_avoid.append(tag)
+
+    # Texture / cooking style / richness / meal-time tags (matched on POS_LOW so "no fried" never requires fried!)
+    if re.search(r"\b(?:crispy|crunchy|crunch|crackling|kurkure|kurkura)\b", pos_low):
+        turn_tags.append("crispy")
+    if re.search(r"\b(?:creamy|buttery|velvety|rich|malai|makhani)\b", pos_low):
+        turn_tags.append("creamy")
+    if re.search(r"\b(?:tangy|zesty|sour|chatpata|khatta)\b", pos_low):
+        turn_tags.append("tangy")
+    if re.search(r"\b(?:sweet|dessert|meetha|sugary|mithai)\b", pos_low):
+        turn_tags.append("sweet")
+        if re.search(r"\b(?:dessert|mithai|after\s+meal)\b", pos_low):
+            turn_tags.append("dessert")
+    if re.search(r"\b(?:savory|savoury|namkeen)\b", pos_low) or re.search(r"\bnot\s+sweet\b", low):
+        turn_tags.append("savory")
+        if "dessert" not in turn_avoid:
+            turn_avoid.append("dessert")
+    if re.search(r"\b(?:soft|fluffy|melt\s+in\s+mouth)\b", pos_low):
+        turn_tags.append("soft")
+    if re.search(r"\b(?:steamed)\b", pos_low):
+        turn_tags.append("steamed")
+        if "fried" not in turn_avoid:
+            turn_avoid.append("fried")
+    elif re.search(r"\b(?:non[-\s]?fried|oil[-\s]?free|low\s+oil|unfried)\b", low):
+        if "fried" not in turn_avoid:
+            turn_avoid.append("fried")
+    elif re.search(r"\b(?:deep\s+fried|fried)\b", pos_low) and "fried" not in turn_avoid:
+        turn_tags.append("fried")
+    if re.search(r"\b(?:grilled|roasted|tandoori|baked)\b", pos_low):
+        turn_tags.append("grilled")
+    if re.search(r"\b(?:gravy|curry|saucy|masala\s+gravy)\b", pos_low) and "gravy" not in turn_avoid:
+        turn_tags.append("gravy")
+    if re.search(r"\b(?:dry|stir\s*fry|wok)\b", pos_low) and "dry fruits" not in pos_low:
+        turn_tags.append("dry")
+    if re.search(r"\b(?:soupy|brothy|liquid|watery)\b", pos_low):
+        turn_tags.append("soupy")
+    if re.search(r"\b(?:healthy|nutritious|guilt[-\s]?free|wholesome|diet\s+food)\b", pos_low):
+        turn_tags.append("healthy")
+    if re.search(r"\b(?:light|fresh|refreshing)\b", pos_low) and "light spice" not in pos_low:
+        turn_tags.append("light")
+    if re.search(r"\b(?:heavy|filling|hearty|big\s+meal|indulgent|cheat\s+meal|feast|loaded)\b", pos_low):
+        turn_tags.append("filling")
+    if re.search(r"\b(?:comfort|comforting|cozy|homely|home[-\s]?style|ghar\s+ka)\b", pos_low):
+        turn_tags.append("comfort")
+    if re.search(r"\b(?:salad)\b", pos_low):
+        turn_tags.append("salad")
+
+    # Meal time
+    if re.search(r"\b(?:breakfast|morning|nashta|brunch)\b", pos_low):
+        turn_tags.append("breakfast")
+    elif re.search(r"\b(?:snack|evening\s+snack|munchies?|tea\s+time|starter|appetizer|chakhna|light\s+bite)\b", pos_low):
+        turn_tags.append("snack")
+    elif re.search(r"\b(?:lunch)\b", pos_low):
+        turn_tags.append("lunch")
+    elif re.search(r"\b(?:dinner|tonight|raat\s+ka)\b", pos_low):
+        turn_tags.append("dinner")
+
+    # Sorting intents
+    if re.search(r"\b(?:cheapest|lowest\s+price|most\s+affordable|pocket\s+friendly|student\s+budget)\b", low):
+        turn_sort = "price_asc"
+    elif re.search(r"\b(?:fastest|quickest|quick\s+delivery|urgent|in\s+a\s+hurry|asap|right\s+now|quick\s+meal)\b", low):
+        turn_sort = "eta_asc"
+    elif re.search(r"\b(?:best|top\s+rated|highest\s+rated|popular|most\s+loved|must\s+try|famous|crowd\s+fav)\b", low):
+        turn_sort = "rating_desc"
+
+    # Chill / slang vibe
+    has_chill_vibe = bool(re.search(r"\b(?:chalant|nonchalant|chill|casual|laid[-\s]?back|easy\s*going|vibe|mood|fun)\b", low))
+
+    # Exclude desserts by default for savoury/hot/spicy/meal requests unless sweet/dessert explicitly requested
+    is_meal_word = bool(re.search(r"\b(?:meal|meals|khana|lunch|dinner|breakfast|brunch)\b", pos_low))
+    if (
+        has_warm_hot
+        or has_explicit_spicy
+        or is_meal_word
+        or any(t in turn_tags for t in ("savory", "lunch", "dinner", "breakfast", "crispy", "gravy", "healthy"))
+    ) and not any(t in turn_tags for t in ("sweet", "dessert")):
+        if "dessert" not in turn_avoid:
+            turn_avoid.append("dessert")
+
+    # Reset stale soft search filters when this is a FRESH request (not a refinement follow-up)
+    is_fresh_intent = bool(
+        (detected_cuisine or detected_query or unlisted_match or turn_temps or turn_tags or has_chill_vibe or turn_sort == "rating_desc")
+        and not is_refinement
+    )
+    if is_fresh_intent:
+        for stale_k in (
+            "query", "cuisine", "min_spice", "max_spice", "max_price", "max_eta_minutes",
+            "min_rating", "preferred_temps", "required_tags", "avoid_tags", "sort_by",
+            "prefer_cheaper", "exclude_dish_ids", "_intent_theme", "_unlisted_match", "_chill_vibe",
+            "restaurant_id", "restaurant_query", "requested_quantity",
+        ):
+            ctx.pop(stale_k, None)
+        if any(t in turn_tags for t in ("sweet", "dessert")) and not re.search(r"\b(?:zero|low|no|sugar|protein|keto|carb)\b", low):
+            ctx.pop("nutrition_goals", None)
+        elif not re.search(r"\b(?:zero|low|no|sugar|protein|keto|carb|gym|healthy|fitness)\b", low) and (detected_query or unlisted_match or turn_temps or has_chill_vibe or any(t in turn_tags for t in ("crispy", "creamy", "tangy", "comfort", "sweet", "breakfast", "snack"))):
+            ctx.pop("nutrition_goals", None)
+
+    # Apply new turn fields cleanly (and remove any previously required tag now in avoid_tags!)
+    if turn_temps:
+        ctx["preferred_temps"] = turn_temps
+    if turn_tags:
+        existing_tags = list(ctx.get("required_tags") or []) if not is_fresh_intent else []
+        for t in turn_tags:
+            if t not in existing_tags:
+                existing_tags.append(t)
+        ctx["required_tags"] = existing_tags
+    if turn_avoid:
+        existing_avoid = list(ctx.get("avoid_tags") or []) if not is_fresh_intent else []
+        for t in turn_avoid:
+            if t not in existing_avoid:
+                existing_avoid.append(t)
+        ctx["avoid_tags"] = existing_avoid
+        # Never keep a contradictory tag in required_tags (e.g. 'fried' + 'no fried')
+        if ctx.get("required_tags"):
+            avoid_set = set(ctx["avoid_tags"])
+            ctx["required_tags"] = [t for t in ctx["required_tags"] if t not in avoid_set]
+            if not ctx["required_tags"]:
+                ctx.pop("required_tags", None)
+        # Clear query if negated (e.g. "no rice" clears stale query="rice")
+        if ctx.get("query") and ctx["query"].lower() in set(ctx["avoid_tags"]):
+            ctx.pop("query", None)
+    if turn_theme:
+        ctx["_intent_theme"] = turn_theme
+    if turn_sort:
+        ctx["sort_by"] = turn_sort
+    if has_chill_vibe:
+        ctx["_chill_vibe"] = True
+        ctx.setdefault("preferred_temps", ["hot", "warm"])
+    if unlisted_match:
+        ctx["_unlisted_match"] = {
+            "term": unlisted_match["term"],
+            "note": unlisted_match["note"],
+            "preferred_bases": unlisted_match["preferred_bases"],
+            "temp": unlisted_match.get("temp"),
+        }
+        ctx.pop("query", None)
+        ctx.pop("cuisine", None)
+        if unlisted_match.get("temp") == "hot" and not has_cold:
+            ctx["preferred_temps"] = ["hot", "warm"]
 
     # Budget extraction ("under 300", "below ₹350", "within rs 200", "max 400")
     m_price = re.search(r"(?:under|below|within|max|less than|<=|₹|rs\.?)\s*₹?\s*(\d{2,5})", low)
@@ -166,7 +546,7 @@ def extract_constraints_from_text(
         ctx["max_eta_minutes"] = int(m_eta.group(1))
 
     # Explicit diet mention (never relax profile diet; only tighten if mentioned)
-    if re.search(r"\bjain\b", low):
+    if re.search(r"\bjain\b|\bno\s+onion\b|\bwithout\s+onion\b|\bonion\s+garlic\s+free\b", low):
         ctx["diet"] = "jain"
     elif re.search(r"\b(?:veg|vegetarian)\b", low) and "non-veg" not in low and "nonveg" not in low:
         ctx["diet"] = "veg"
@@ -190,16 +570,25 @@ def extract_constraints_from_text(
     if found_allergens:
         ctx["allergens"] = found_allergens
 
-    # Spice level handling (multi-turn aware!)
-    if any(p in low for p in ["less spicy", "milder", "mild", "light", "not spicy", "low spice"]):
+    # Spice level handling (CRITICAL: "hot" alone means SERVING TEMPERATURE, NOT min_spice=4!)
+    if any(p in low for p in ["not spicy", "zero spice", "no spice", "bland", "kid friendly", "non spicy"]):
+        ctx["min_spice"] = None
+        ctx["max_spice"] = 1
+    elif any(p in low for p in ["less spicy", "milder", "mild", "low spice"]):
         ctx["min_spice"] = None
         ctx["max_spice"] = 2
-    elif any(p in low for p in ["extra spicy", "very spicy", "super spicy", "hot"]):
-        ctx["min_spice"] = 4
+    elif has_very_spicy or re.search(r"\b(?:spicier|more\s+spicy)\b", low):
+        if has_very_spicy:
+            ctx["min_spice"] = 4
+        else:
+            prev_sp = prev.get("min_spice") or prev.get("last_max_shown_spice") or 2
+            ctx["min_spice"] = min(5, int(prev_sp) + 1)
         ctx["max_spice"] = None
-    elif any(p in low for p in ["spicy", "masaledar", "teekha", "chatpata"]):
+    elif has_explicit_spicy:
         ctx["min_spice"] = 3
         ctx["max_spice"] = None
+    elif any(p in low for p in ["sweet", "dessert", "meetha"]) and not has_explicit_spicy:
+        ctx["min_spice"] = None
 
     # City override
     for city in CITIES:
@@ -239,21 +628,20 @@ def extract_constraints_from_text(
     elif "nutrition_goals" in ctx and not turn_detected_goals:
         ctx.pop("nutrition_goals", None)
 
-    # Track whether user reinforced an already-active nutrition preference
     ctx["_turn_nutrition_reinforcement"] = bool(
         turn_detected_goals and any(g in prev_goals for g in turn_detected_goals)
     )
     ctx["_turn_detected_goals"] = turn_detected_goals
 
     # Cheaper options follow-up
-    if any(p in low for p in ["cheaper", "lower price", "less expensive", "budget friendly", "more affordable", "sasta"]):
+    if any(p in low for p in ["cheaper", "lower price", "less expensive", "budget friendly", "more affordable", "sasta", "cheapest"]):
         ctx["prefer_cheaper"] = True
-        prev_prices = [r.get("price") for r in (ctx.get("last_recommendations") or []) if r.get("price")]
+        if "cheapest" in low or "lowest price" in low:
+            ctx["sort_by"] = "price_asc"
+        prev_prices = [r.get("price") for r in (prev.get("last_recommendations") or []) if r.get("price")]
         if prev_prices and not re.search(r"(?:under|below|within|max)\s*₹?\s*\d{2,5}", low):
-            cheaper_cap = max(120, min(prev_prices) - 1)
-            # Only set cap if it stays realistic; keep prefer_cheaper=True either way
-            if ctx.get("max_price") is None or cheaper_cap < ctx["max_price"]:
-                ctx["max_price"] = max(150, int(max(prev_prices) * 0.85))
+            if ctx.get("max_price") is None or int(max(prev_prices) * 0.9) < ctx["max_price"]:
+                ctx["max_price"] = max(120, int(max(prev_prices) * 0.85))
     elif re.search(r"\b(?:under|below|within|max|less than)\s*₹?\s*\d{2,5}", low):
         ctx["prefer_cheaper"] = False
 
@@ -262,23 +650,22 @@ def extract_constraints_from_text(
         "don't like", "dont like", "dislike", "not good", "something better",
         "show different", "different options", "other options", "something else",
         "not these", "none of these", "show more", "more options", "next options",
-        "try again", "nah", "nope", "pass", "bad options",
+        "try again", "nah", "nope", "pass", "bad options", "skip these",
     ]
     is_rejection = any(p in low for p in rejection_phrases)
     ctx["_turn_is_rejection"] = is_rejection
     if is_rejection:
-        prev_shown = list(ctx.get("last_shown_dish_ids") or [])
+        prev_shown = list(prev.get("last_shown_dish_ids") or [])
         excluded = list(ctx.get("exclude_dish_ids") or [])
         for did in prev_shown:
             if did not in excluded:
                 excluded.append(did)
         ctx["exclude_dish_ids"] = excluded[-40:]
 
-    # Also exclude previously shown dishes when user explicitly intensifies protein ("i want protein rich" / "more protein")
+    # Also exclude non-high-protein dishes when user explicitly reinforces protein
     if ctx["_turn_nutrition_reinforcement"] and any(p in low for p in ["more protein", "i want protein", "protein rich", "actually high"]):
-        # Only drop non-high-tier dishes from previous turn so genuinely better options rise
-        prev_shown = list(ctx.get("last_shown_dish_ids") or [])
-        prev_low_tier = list(ctx.get("last_non_high_protein_ids") or [])
+        prev_shown = list(prev.get("last_shown_dish_ids") or [])
+        prev_low_tier = list(prev.get("last_non_high_protein_ids") or [])
         if prev_low_tier:
             excluded = list(ctx.get("exclude_dish_ids") or [])
             for did in prev_low_tier:
@@ -286,7 +673,6 @@ def extract_constraints_from_text(
                     excluded.append(did)
             ctx["exclude_dish_ids"] = excluded[-40:]
         elif prev_shown and "more protein" in low:
-            # User explicitly asked for more protein than previous batch
             excluded = list(ctx.get("exclude_dish_ids") or [])
             for did in prev_shown:
                 if did not in excluded:
@@ -298,12 +684,11 @@ def extract_constraints_from_text(
     if m_rating:
         ctx["min_rating"] = float(m_rating.group(1))
 
-    # Cuisine detection
-    for kw, c_name in CUISINE_KEYWORDS.items():
-        if c_name and kw in low:
-            if kw in ("chinese", "south indian", "north indian", "healthy", "seafood", "street food", "dessert", "biryani"):
-                ctx["cuisine"] = c_name
-                break
+    # Cuisine & dish query
+    if detected_cuisine:
+        ctx["cuisine"] = detected_cuisine
+    if detected_query:
+        ctx["query"] = detected_query
 
     # Quantity extraction
     qty = None
@@ -319,26 +704,6 @@ def extract_constraints_from_text(
     if qty is not None:
         ctx["requested_quantity"] = qty
 
-    # Specific dish query extraction
-    dish_patterns = [
-        "prawn curry", "egg fried rice", "chicken biryani", "paneer biryani",
-        "mutton biryani", "egg biryani", "veg biryani", "veg dum biryani",
-        "masala dosa", "mysore masala dosa", "chilli paneer", "butter chicken",
-        "paneer butter masala", "dal makhani", "kadai paneer", "chole bhature",
-        "aloo paratha", "pav bhaji", "vada pav", "bhel puri", "pani puri",
-        "dabeli", "veg hakka noodles", "veg manchurian", "schezwan fried rice",
-        "chocolate brownie", "rasmalai", "gulab jamun", "fruit custard",
-        "peanut chikki", "crab masala", "fish fry", "quinoa salad", "millet khichdi",
-        "sprouts chaat", "paneer tikka salad", "kung pao chicken", "grilled chicken bowl",
-        "chettinad chicken", "chicken kathi roll", "rogan josh", "medu vada", "rava upma",
-        "lemon rice", "jeera rice", "dosa", "biryani", "salad", "noodles", "curry", "dessert",
-    ]
-    for dp in dish_patterns:
-        if dp in low:
-            # Handle plural "biryanis" / "dosas"
-            ctx["query"] = dp
-            break
-
     # Restaurant ID or "Spice House 7" reference
     m_rid = re.search(r"\b(R\d{3})\b", text, re.I)
     if m_rid:
@@ -349,7 +714,6 @@ def extract_constraints_from_text(
             rname = m_from.group(1).strip()
             if len(rname) >= 3:
                 ctx["restaurant_query"] = rname
-                # Check numeric suffix for fuzzy dataset match (e.g. "Spice House 7" -> R007)
                 m_num = re.search(r"(\d{1,3})$", rname)
                 if m_num:
                     idx = int(m_num.group(1))
@@ -359,132 +723,29 @@ def extract_constraints_from_text(
     return ctx
 
 
-# Texture, mood, slang & unlisted-food mappings grounded in the real 46 base dishes
-CRAVING_PROFILES: list[tuple[re.Pattern, dict[str, Any]]] = [
-    (
-        re.compile(r"\b(?:french\s*fries|fries|peri\s*peri\s*fries|potato\s*wedges|wedges|chips|nuggets|pakora|bhajiya|samosa|kachori)\b", re.I),
-        {
-            "key": "unlisted_crispy_snack",
-            "unlisted": True,
-            "preferred_bases": ["medu vada", "vada pav", "masala dosa", "mysore masala dosa", "fish fry", "pani puri", "chilli paneer", "bhel puri"],
-            "lead": "I don’t see **{term}** on nearby menus right now — if you’re in the mood for something crispy and savoury, here are the closest picks:",
-        },
-    ),
-    (
-        re.compile(r"\b(?:pizza|burger|sandwich|sub|wrap|taco|tacos|quesadilla|hotdog)\b", re.I),
-        {
-            "key": "unlisted_handheld",
-            "unlisted": True,
-            "preferred_bases": ["vada pav", "dabeli", "pav bhaji", "aloo paratha", "chicken kathi roll", "chilli paneer", "paneer butter masala"],
-            "lead": "I don’t see **{term}** on nearby menus right now — here are the closest handheld or comforting picks instead:",
-        },
-    ),
-    (
-        re.compile(r"\b(?:momos?|dimsum|ramen|pasta|mac\s+and\s+cheese|sushi|spaghetti|manchow|soup)\b", re.I),
-        {
-            "key": "unlisted_asian_comfort",
-            "unlisted": True,
-            "preferred_bases": ["veg hakka noodles", "veg manchurian", "schezwan fried rice", "egg fried rice", "chilli paneer", "kung pao chicken", "millet khichdi"],
-            "lead": "I don’t see **{term}** on nearby menus right now — here are the closest noodle, Indo-Chinese, or warm bowl picks:",
-        },
-    ),
-    (
-        re.compile(r"\b(?:cake|ice\s*cream|pastry|donut|doughnut|cookie|cookies|waffle|pancake|shake|milkshake|sundae)\b", re.I),
-        {
-            "key": "unlisted_sweet",
-            "unlisted": True,
-            "preferred_bases": ["chocolate brownie", "gulab jamun", "rasmalai", "fruit custard", "peanut chikki"],
-            "lead": "I don’t see **{term}** on nearby menus right now — here are the closest desserts available:",
-        },
-    ),
-    (
-        re.compile(r"\b(?:coffee|chai|tea|lassi|juice|cola|pepsi|coke|smoothie|boba|drink|beverage)\b", re.I),
-        {
-            "key": "unlisted_drink",
-            "unlisted": True,
-            "preferred_bases": ["vada pav", "medu vada", "bhel puri", "pav bhaji", "masala dosa", "idli sambar", "fruit custard"],
-            "lead": "Nearby menus don’t list drinks like **{term}** right now — here are some light bites you could pair with a beverage:",
-        },
-    ),
-    (
-        re.compile(r"\b(?:crispy|crunchy|crunch|fried|crackling|starter|appetizer|munchies?)\b", re.I),
-        {
-            "key": "crispy",
-            "unlisted": False,
-            "preferred_bases": ["medu vada", "masala dosa", "mysore masala dosa", "fish fry", "vada pav", "pani puri", "chilli paneer", "chole bhature", "bhel puri"],
-            "lead": "Here are some **crispy, crunchy** picks near you:",
-        },
-    ),
-    (
-        re.compile(r"\b(?:creamy|rich|buttery|cheesy|velvety|indulgent|heavy)\b", re.I),
-        {
-            "key": "creamy",
-            "unlisted": False,
-            "preferred_bases": ["paneer butter masala", "dal makhani", "butter chicken", "pav bhaji", "chole bhature", "rasmalai", "fruit custard"],
-            "lead": "Here are some **rich, creamy** favourites near you:",
-        },
-    ),
-    (
-        re.compile(r"\b(?:tangy|chatpata|zesty|sour|street\s*style|snack|snacks|evening\s+snack)\b", re.I),
-        {
-            "key": "tangy_snack",
-            "unlisted": False,
-            "preferred_bases": ["pani puri", "bhel puri", "sprouts chaat", "dabeli", "lemon rice", "vada pav", "pav bhaji", "veg manchurian"],
-            "lead": "Here are some **tangy, flavour-packed** bites near you:",
-        },
-    ),
-    (
-        re.compile(r"\b(?:comfort|comforting|cozy|warm|filling|hearty|homely|ghar\s+ka)\b", re.I),
-        {
-            "key": "comfort",
-            "unlisted": False,
-            "preferred_bases": ["dal makhani", "millet khichdi", "aloo paratha", "paneer butter masala", "chole bhature", "idli sambar", "rava upma", "veg dum biryani", "rogan josh"],
-            "lead": "Here are some **warm, comforting** meals near you:",
-        },
-    ),
-    (
-        re.compile(r"\b(?:fresh|clean|refreshing|balanced|guilt[-\s]?free|diet\s+food)\b", re.I),
-        {
-            "key": "fresh_light",
-            "unlisted": False,
-            "preferred_bases": ["quinoa salad", "sprouts chaat", "paneer tikka salad", "grilled chicken bowl", "idli sambar", "millet khichdi", "rava upma"],
-            "lead": "Here are some **light, fresh** options near you:",
-        },
-    ),
-    (
-        re.compile(r"\b(?:chalant|nonchalant|chill|casual|laid[-\s]?back|easy\s*going|vibe|mood|fun)\b", re.I),
-        {
-            "key": "chill_vibe",
-            "unlisted": False,
-            "preferred_bases": ["masala dosa", "vada pav", "paneer butter masala", "chilli paneer", "veg hakka noodles", "bhel puri", "chocolate brownie", "hyderabadi chicken biryani"],
-            "lead": "Keeping it easy and effortless — here are some crowd-pleasing **chill picks** near you:",
-        },
-    ),
-]
-
-
-def _match_craving_profile(text: str) -> dict[str, Any] | None:
-    low = text.lower().strip()
-    for pat, cfg in CRAVING_PROFILES:
-        m = pat.search(low)
-        if m:
-            return {**cfg, "term": m.group(0).strip()}
-    return None
-
-
 def _diversify_dishes(dishes: list[dict[str, Any]], max_items: int = 4) -> list[dict[str, Any]]:
-    """Prefer distinct base dishes first so recommendations feel varied instead of 4 portion sizes."""
+    """
+    Prefer distinct base dishes from distinct restaurants first, then distinct base dishes,
+    then remaining items — so users see genuinely varied options instead of duplicates.
+    """
     seen_bases: set[str] = set()
-    primary: list[dict[str, Any]] = []
-    overflow: list[dict[str, Any]] = []
+    seen_rests: set[str] = set()
+    tier1: list[dict[str, Any]] = []
+    tier2: list[dict[str, Any]] = []
+    tier3: list[dict[str, Any]] = []
     for d in dishes:
-        base = base_dish_name(d.get("name", ""))
-        if base not in seen_bases:
+        base = base_key(d.get("name", ""))
+        rid = d.get("restaurant_id", "")
+        if base not in seen_bases and rid not in seen_rests:
             seen_bases.add(base)
-            primary.append(d)
+            seen_rests.add(rid)
+            tier1.append(d)
+        elif base not in seen_bases:
+            seen_bases.add(base)
+            tier2.append(d)
         else:
-            overflow.append(d)
-    return (primary + overflow)[:max_items]
+            tier3.append(d)
+    return (tier1 + tier2 + tier3)[:max_items]
 
 
 def _is_ambiguous_request(text: str, ctx: dict[str, Any], cart_items: list[dict]) -> str | None:
@@ -551,9 +812,11 @@ def _format_dish_lines(dishes: list[dict[str, Any]], max_items: int = 4) -> str:
     for i, d in enumerate(dishes[:max_items], 1):
         unknown_tag = " *(allergen info incomplete)*" if d.get("has_unknown_safety") else ""
         jain_tag = " · Jain" if d.get("jain_friendly") else ""
+        prof = get_dish_profile(d.get("name", ""), d.get("restaurant_cuisine", ""))
+        desc = f" — *{prof.short_desc}*" if prof.short_desc else ""
         lines.append(
             f"{i}. **{d['name']}** ({d['restaurant_name']}) — ₹{d['price']} · "
-            f"{d['eta_minutes']} min · {d['rating']}★ · spice {d['spice_level']}/5{jain_tag}{unknown_tag} "
+            f"{d['eta_minutes']} min · {d['rating']}★ · spice {d['spice_level']}/5{jain_tag}{unknown_tag}{desc} "
             f"[`{d['dish_id']}`]"
         )
     return "\n".join(lines)
@@ -716,17 +979,24 @@ def _run_deterministic_agent(
     new_ctx = extract_constraints_from_text(message, ctx)
 
     # 6. Ambiguity check -> ask one clarifying question instead of guessing
-    craving = _match_craving_profile(message)
-    has_explicit_dish = bool(re.search(r"\b(prawn|egg|chicken|paneer|mutton|biryani|dosa|dal|paratha|pav|puri|dabeli|noodles|manchurian|fried rice|brownie|rasmalai|gulab|custard|chikki|crab|fish|salad|khichdi|chaat|upma|vada|idli)\b", low))
-    if craving and not has_explicit_dish:
-        # Fresh craving/texture/unlisted food shouldn't stay stuck on old unrelated query text
-        if not new_ctx.get("query") or craving.get("unlisted"):
-            new_ctx["query"] = None
-            new_ctx["cuisine"] = None
-        # Clear vague counter when user actually describes what they want
+    has_structured_intent = bool(
+        new_ctx.get("preferred_temps")
+        or new_ctx.get("required_tags")
+        or new_ctx.get("nutrition_goals")
+        or new_ctx.get("query")
+        or new_ctx.get("cuisine")
+        or new_ctx.get("_unlisted_match")
+        or new_ctx.get("_chill_vibe")
+        or new_ctx.get("sort_by")
+        or new_ctx.get("min_spice") is not None
+        or new_ctx.get("max_spice") is not None
+        or new_ctx.get("max_price") is not None
+        or new_ctx.get("max_eta_minutes") is not None
+        or new_ctx.get("_turn_is_rejection")
+    )
+    if has_structured_intent:
         new_ctx["_vague_count"] = 0
-        # For unlisted sweet cravings, ignore stale zero_sugar only if explicitly asked
-    clarify = None if (craving or new_ctx.get("nutrition_goals") or new_ctx.get("query") or new_ctx.get("cuisine") or new_ctx.get("_turn_is_rejection")) else _is_ambiguous_request(message, new_ctx, current_cart["items"])
+    clarify = None if has_structured_intent else _is_ambiguous_request(message, new_ctx, current_cart["items"])
     if clarify:
         conv.context_json = new_ctx
         db.commit()
@@ -884,8 +1154,8 @@ def _run_deterministic_agent(
             if safe_matches == 0 and violating_reasons:
                 safety_alerts.append(f"Safety refusal: '{req_query}' violates your profile restrictions ({violating_reasons[0]}).")
 
-    # 10. Search using exact MCP search_restaurants tool
-    s_limit = 50 if craving else 25
+    # 10. Search using exact MCP search_restaurants tool (filtering happens across ALL 3000 dishes!)
+    unlisted_info = new_ctx.get("_unlisted_match")
     s_args = {
         "query": new_ctx.get("query"),
         "cuisine": new_ctx.get("cuisine"),
@@ -900,10 +1170,14 @@ def _run_deterministic_agent(
         "nutrition_goals": new_ctx.get("nutrition_goals") or None,
         "exclude_dish_ids": new_ctx.get("exclude_dish_ids") or None,
         "prefer_cheaper": bool(new_ctx.get("prefer_cheaper", False)),
-        "limit": s_limit,
+        "preferred_temps": new_ctx.get("preferred_temps") or None,
+        "required_tags": new_ctx.get("required_tags") or None,
+        "avoid_tags": new_ctx.get("avoid_tags") or None,
+        "sort_by": new_ctx.get("sort_by") or "relevance",
+        "limit": 50,
     }
     search_res = _trace_call(
-        tool_calls, "search_restaurants", {k: v for k, v in s_args.items() if v is not None and v is not False},
+        tool_calls, "search_restaurants", {k: v for k, v in s_args.items() if v is not None and v is not False and v != "relevance"},
         lambda: tool_search_restaurants(db, user, **s_args, channel="agent"),
     )
 
@@ -911,18 +1185,38 @@ def _run_deterministic_agent(
         safety_alerts.append(w)
 
     raw_dishes = search_res.get("dishes", [])
-    if craving and raw_dishes:
-        pref_order = {b: i for i, b in enumerate(craving["preferred_bases"])}
-        preferred_matches = [d for d in raw_dishes if base_dish_name(d["name"]) in pref_order]
+    if unlisted_info and raw_dishes:
+        pref_order = {b: i for i, b in enumerate(unlisted_info["preferred_bases"])}
+        preferred_matches = [d for d in raw_dishes if base_key(d["name"]) in pref_order]
         if preferred_matches:
             preferred_matches.sort(
-                key=lambda d: (pref_order[base_dish_name(d["name"])], -d["rating"], d["eta_minutes"])
+                key=lambda d: (pref_order[base_key(d["name"])], -d["rating"], d["eta_minutes"])
             )
             dishes = _diversify_dishes(preferred_matches, 4)
         else:
             dishes = _diversify_dishes(raw_dishes, 4)
+    elif new_ctx.get("_chill_vibe") and raw_dishes:
+        chill_order = {
+            b: i for i, b in enumerate([
+                "masala dosa", "vada pav", "chilli paneer", "paneer butter masala",
+                "veg hakka noodles", "pav bhaji", "hyderabadi chicken biryani", "dal makhani",
+            ])
+        }
+        chill_hits = [d for d in raw_dishes if base_key(d["name"]) in chill_order]
+        if chill_hits:
+            chill_hits.sort(key=lambda d: (chill_order[base_key(d["name"])], -d["rating"], d["eta_minutes"]))
+            dishes = _diversify_dishes(chill_hits, 4)
+        else:
+            dishes = _diversify_dishes(raw_dishes, 4)
     else:
         dishes = _diversify_dishes(raw_dishes, 4)
+        sort_mode = new_ctx.get("sort_by") or "relevance"
+        if sort_mode == "price_asc":
+            dishes.sort(key=lambda d: (d["price"], d["eta_minutes"], -d["rating"]))
+        elif sort_mode == "eta_asc":
+            dishes.sort(key=lambda d: (d["eta_minutes"], d["price"], -d["rating"]))
+        elif sort_mode == "rating_desc":
+            dishes.sort(key=lambda d: (-d["rating"], -d["restaurant_rating"], d["eta_minutes"]))
     negotiation = search_res.get("negotiation")
     applied = search_res.get("applied_constraints", {})
 
@@ -977,6 +1271,7 @@ def _run_deterministic_agent(
             {"dish_id": d["dish_id"], "name": d["name"], "price": d["price"]} for d in shown
         ]
         new_ctx["last_shown_dish_ids"] = [d["dish_id"] for d in shown]
+        new_ctx["last_max_shown_spice"] = max((int(d.get("spice_level") or 0) for d in shown), default=2)
         new_ctx["last_non_high_protein_ids"] = [
             d["dish_id"]
             for d in shown
@@ -1038,9 +1333,10 @@ def _run_deterministic_agent(
                 "Please double-check exact sugar/protein details with the restaurant before ordering. "
                 "Want me to focus on **plant-only** options, **cheaper picks**, or a different **spice level**?"
             )
-        elif craving:
-            lead_msg = craving["lead"].format(term=craving["term"])
-            parts.append(lead_msg)
+        elif unlisted_info:
+            parts.append(
+                f"I don’t see **{unlisted_info['term']}** on nearby menus right now — here are the closest **{unlisted_info['note']}** in **{applied.get('city') or user.city}** (diet: `{applied['diet']}`, allergens excluded: `{', '.join(applied['allergens']) or 'none'}`):"
+            )
             parts.append(_format_dish_lines(dishes, 4))
             if any(d.get("has_unknown_safety") for d in dishes[:4]):
                 parts.append(
@@ -1050,31 +1346,72 @@ def _run_deterministic_agent(
                 "Want something **spicier**, **milder**, **cheaper**, or **different options**? Tap **Add** on anything you like!"
             )
         else:
-            parts.append(
-                f"I found **{search_res['total_eligible']} verified option(s)** in **{applied.get('city') or user.city}** "
-                f"(diet: `{applied['diet']}`, allergens excluded: `{', '.join(applied['allergens']) or 'none'}`):"
-            )
+            intent_label = _describe_intent_label(new_ctx)
+            theme = new_ctx.get("_intent_theme") or ""
+            if theme == "rainy_comfort":
+                header = (
+                    f"Perfect rainy-day pick — here are **hot, comforting** options in **{applied.get('city') or user.city}** "
+                    f"(diet: `{applied['diet']}`, allergens excluded: `{', '.join(applied['allergens']) or 'none'}`):"
+                )
+            elif theme == "sick_gentle":
+                header = (
+                    f"Hope you feel better soon — here are **warm, gentle, easy-to-digest** picks in **{applied.get('city') or user.city}** "
+                    f"(diet: `{applied['diet']}`, allergens excluded: `{', '.join(applied['allergens']) or 'none'}`):"
+                )
+            elif theme == "summer_fresh":
+                header = (
+                    f"To beat the heat — here are **light, refreshing** picks in **{applied.get('city') or user.city}** "
+                    f"(diet: `{applied['diet']}`, allergens excluded: `{', '.join(applied['allergens']) or 'none'}`):"
+                )
+            elif new_ctx.get("_chill_vibe"):
+                header = (
+                    f"Keeping it easy and effortless — here are crowd-pleasing **chill picks** in **{applied.get('city') or user.city}** "
+                    f"(diet: `{applied['diet']}`, allergens excluded: `{', '.join(applied['allergens']) or 'none'}`):"
+                )
+            elif intent_label:
+                header = (
+                    f"Here are **{intent_label}** picks in **{applied.get('city') or user.city}** "
+                    f"({search_res['total_eligible']} matching · diet: `{applied['diet']}`, allergens excluded: `{', '.join(applied['allergens']) or 'none'}`):"
+                )
+            else:
+                header = (
+                    f"I found **{search_res['total_eligible']} verified option(s)** in **{applied.get('city') or user.city}** "
+                    f"(diet: `{applied['diet']}`, allergens excluded: `{', '.join(applied['allergens']) or 'none'}`):"
+                )
+            parts.append(header)
             parts.append(_format_dish_lines(dishes, 4))
             if any(d.get("has_unknown_safety") for d in dishes[:4]):
                 parts.append(
                     "⚠️ Some items above have empty allergen metadata in the dataset — "
                     "I cannot guarantee they are allergen-free; please confirm with the restaurant."
                 )
-            parts.append("Click **Add** on a dish (or reply like *'add two'* / *'make it less spicy'* / *'show cheaper options'*). I will always show a full preview and ask for approval before ordering.")
+            parts.append("Tap **Add** on a dish (or ask for *'spicier'*, *'milder'*, *'cheaper'*, *'faster'*, or *'different options'*). I’ll always show a preview before placing an order.")
         reply_text = "\n\n".join(parts)
     else:
-        # Unsuccessful search: explain clearly what couldn't be satisfied; keep alternatives SEPARATE
+        # Unsuccessful search: explain clearly what couldn't be satisfied; preserve avoid_tags & keep alternatives SEPARATE
         fallback_args = {
             "city": new_ctx.get("city") or user.city,
             "diet": new_ctx.get("diet"),
             "allergens": new_ctx.get("allergens"),
+            "avoid_tags": new_ctx.get("avoid_tags") or None,
+            "preferred_temps": new_ctx.get("preferred_temps") or None,
             "nutrition_goals": new_ctx.get("nutrition_goals") or None,
-            "limit": 4,
+            "limit": 16,
         }
         alt_res = tool_search_restaurants(db, user, **fallback_args, channel="agent")
-        alts = alt_res.get("dishes", [])
+        alts = _diversify_dishes(alt_res.get("dishes", []), 4)
+        if not alts and not active_goals and new_ctx.get("preferred_temps"):
+            # Try relaxing temperature only, still preserving avoid_tags & hard diet/allergens
+            alt_res = tool_search_restaurants(
+                db, user,
+                city=new_ctx.get("city") or user.city,
+                diet=new_ctx.get("diet"),
+                allergens=new_ctx.get("allergens"),
+                avoid_tags=new_ctx.get("avoid_tags") or None,
+                limit=16,
+            )
+            alts = _diversify_dishes(alt_res.get("dishes", []), 4)
         if not alts and active_goals:
-            # No dishes passed nutrition heuristic even without price/ETA/spice filters
             alt_res = tool_search_restaurants(
                 db, user,
                 city=new_ctx.get("city") or user.city,
@@ -1114,6 +1451,13 @@ def _run_deterministic_agent(
             )
             if new_ctx.get("exclude_dish_ids"):
                 parts.append("Would you like me to relax your price/time limit, switch to another city, or include dishes you saw earlier?")
+        elif new_ctx.get("required_tags") or new_ctx.get("avoid_tags"):
+            want_txt = _describe_intent_label(new_ctx)
+            avoid_txt = f" (excluding {', '.join(new_ctx['avoid_tags'])})" if new_ctx.get("avoid_tags") else ""
+            parts.append(
+                f"I didn’t find an exact **{want_txt or 'matching'}** dish{avoid_txt} in **{applied.get('city') or user.city}** "
+                f"while keeping your safety rules (`{applied['diet']}`, avoiding `{', '.join(applied['allergens']) or 'none'}`)."
+            )
         else:
             parts.append(
                 f"I could not find any dish matching all your requirements in **{applied.get('city') or user.city}** "

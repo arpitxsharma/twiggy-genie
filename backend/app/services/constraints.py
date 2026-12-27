@@ -11,6 +11,10 @@ from app.services.allergens import (
     merge_allergens,
     strictest_diet,
 )
+from app.services.dish_ontology import (
+    get_dish_profile,
+    matches_attribute_filters,
+)
 from app.services.eta import calculate_eta
 from app.services.nutrition import (
     estimate_dish_nutrition,
@@ -41,6 +45,10 @@ class SearchConstraints:
     nutrition_goals: list[str] = field(default_factory=list)
     exclude_dish_ids: list[str] = field(default_factory=list)
     prefer_cheaper: bool = False
+    preferred_temps: list[str] = field(default_factory=list)
+    required_tags: list[str] = field(default_factory=list)
+    avoid_tags: list[str] = field(default_factory=list)
+    sort_by: str = "relevance"
 
 
 # Configurable transparent deterministic ranking weights
@@ -249,6 +257,39 @@ def evaluate_dish(
                 )
             )
 
+    # 7b-2. Semantic temperature / texture / meal / negative style filters (from complete 47-dish ontology)
+    dish_profile = get_dish_profile(dish.name, restaurant.cuisine)
+    attr_bonus = 0.0
+    attr_reasons: list[str] = []
+    if c.preferred_temps or c.required_tags or c.avoid_tags:
+        attr_ok, attr_bonus, attr_reasons = matches_attribute_filters(
+            dish_profile,
+            preferred_temps=c.preferred_temps or None,
+            required_tags=c.required_tags or None,
+            avoid_tags=c.avoid_tags or None,
+        )
+        if not attr_ok:
+            eligible = False
+            checks.append(
+                ConstraintCheck(
+                    name="Matches request",
+                    kind="soft",
+                    status="FAILED",
+                    reason=f"{dish.name} does not match requested style ({', '.join(attr_reasons)}).",
+                    evidence_source="dish_ontology",
+                )
+            )
+        else:
+            checks.append(
+                ConstraintCheck(
+                    name="Matches request",
+                    kind="soft",
+                    status="MATCHED",
+                    reason=f"{dish_profile.short_desc}.",
+                    evidence_source="dish_ontology",
+                )
+            )
+
     # 7c. Excluded dishes (from user feedback / rejection)
     excluded_set = {x.upper() for x in (c.exclude_dish_ids or [])}
     if dish.id.upper() in excluded_set:
@@ -268,6 +309,11 @@ def evaluate_dish(
     reasons: list[str] = []
 
     if eligible:
+        if attr_bonus > 0:
+            score += attr_bonus
+            for ar in attr_reasons:
+                if ar not in reasons:
+                    reasons.append(ar)
         if norm_goals and not nutrition_failed:
             score += max(0.0, nutrition_points)
             if "high_protein" in norm_goals and nutrition["protein_tier"] == "high_indicator":

@@ -140,6 +140,10 @@ def search_restaurants_and_dishes(
     nutrition_goals: list[str] | None = None,
     exclude_dish_ids: list[str] | None = None,
     prefer_cheaper: bool = False,
+    preferred_temps: list[str] | None = None,
+    required_tags: list[str] | None = None,
+    avoid_tags: list[str] | None = None,
+    sort_by: str = "relevance",
     limit: int = 12,
     channel: str = "api",
 ) -> dict[str, Any]:
@@ -192,21 +196,30 @@ def search_restaurants_and_dishes(
     q_text = (query or "").strip().lower()
     cuisine_text = (cuisine or "").strip().lower()
 
-    # Match restaurant name tokens too (handles "Spice House 7" -> R007 etc.)
+    # Match dish names cleanly BEFORE falling back to restaurant name/ID references
+    # (prevents "masala dosa" from matching "Paneer Butter Masala" at "Dosa House 41")
     def _matches_query(d: Dish, r: Restaurant) -> bool:
         if not q_text:
             return True
-        hay = f"{d.name} {r.name} {r.cuisine} {r.id}".lower()
-        if q_text in hay:
+        d_low = d.name.lower()
+        r_low = r.name.lower()
+        if q_text in d_low:
             return True
-        tokens = [t for t in q_text.replace(",", " ").split() if len(t) >= 2]
-        if tokens and all(t in hay for t in tokens):
-            return True
-        # Special fuzzy lookup for numeric restaurant suffix like "Spice House 7" -> R007
+        # Numeric restaurant lookup like "Spice House 7" -> R007
         if any(t.isdigit() for t in q_text.split()):
-            nums = [t for t in q_text.split() if t.isdigit()]
-            if any(r.name.lower().endswith(f" {n}") or r.id.lower().endswith(f"{int(n):03d}") for n in nums):
+            hay = f"{d_low} {r_low} {r.id.lower()}"
+            if q_text in hay:
                 return True
+            nums = [t for t in q_text.split() if t.isdigit()]
+            if any(r_low.endswith(f" {n}") or r.id.lower().endswith(f"{int(n):03d}") for n in nums):
+                return True
+            return False
+        if q_text in r_low or q_text == r.cuisine.lower() or q_text == r.id.lower():
+            return True
+        # Multi-word dish query: require ALL tokens to match inside the DISH name itself
+        tokens = [t for t in q_text.replace(",", " ").split() if len(t) >= 2]
+        if tokens and all(t in d_low for t in tokens):
+            return True
         return False
 
     sc = SearchConstraints(
@@ -229,6 +242,10 @@ def search_restaurants_and_dishes(
         nutrition_goals=effective_nutrition,
         exclude_dish_ids=list(exclude_dish_ids or []),
         prefer_cheaper=prefer_cheaper,
+        preferred_temps=list(preferred_temps or []),
+        required_tags=list(required_tags or []),
+        avoid_tags=list(avoid_tags or []),
+        sort_by=sort_by or "relevance",
     )
 
     candidate_pairs = []
@@ -255,7 +272,14 @@ def search_restaurants_and_dishes(
     eligible_recs = [x for x in evaluated if x.eligible]
     excluded_recs = [x for x in evaluated if not x.eligible]
 
-    eligible_recs.sort(key=lambda x: (-x.rank_score, x.price if prefer_cheaper else x.eta_minutes, x.price))
+    if sort_by == "price_asc":
+        eligible_recs.sort(key=lambda x: (x.price, -x.rank_score, x.eta_minutes))
+    elif sort_by == "eta_asc":
+        eligible_recs.sort(key=lambda x: (x.eta_minutes, -x.rank_score, x.price))
+    elif sort_by == "rating_desc":
+        eligible_recs.sort(key=lambda x: (-x.rating, -x.restaurant_rating, -x.rank_score))
+    else:
+        eligible_recs.sort(key=lambda x: (-x.rank_score, x.price if prefer_cheaper else x.eta_minutes, x.price))
 
     # Build restaurant summary list from restaurants that matched or contain eligible dishes
     eligible_rids = {x.restaurant_id for x in eligible_recs}
