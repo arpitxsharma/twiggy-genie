@@ -123,6 +123,19 @@ export function DishCard({ dish, onAdd, adding, devMode = false }: Props) {
               {verifiedAllergens.map((a) => a.name).join(' · ')}
             </span>
           )}
+
+          {dish.nutrition && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-800"
+              title="Based on dish name/ingredients — exact protein and sugar grams are not provided by the restaurant."
+            >
+              {dish.nutrition.protein_tier === 'high_indicator'
+                ? 'Protein-rich (est.)'
+                : dish.nutrition.protein_tier === 'moderate_indicator'
+                ? 'Moderate protein (est.)'
+                : 'Nutrition unverified'}
+            </span>
+          )}
         </div>
 
         {/* Price + Add CTA */}

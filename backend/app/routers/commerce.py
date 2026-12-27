@@ -95,11 +95,14 @@ def search_route(
     min_rating: float | None = Query(default=None, ge=0, le=5),
     min_spice: int | None = Query(default=None, ge=0, le=5),
     max_spice: int | None = Query(default=None, ge=0, le=5),
+    nutrition_goals: str | None = None,
+    prefer_cheaper: bool = False,
     limit: int = Query(default=15, ge=1, le=50),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     al_list = [x.strip() for x in allergens.split(",") if x.strip()] if allergens else None
+    ng_list = [x.strip() for x in nutrition_goals.split(",") if x.strip()] if nutrition_goals else None
     return search_restaurants_and_dishes(
         db,
         user,
@@ -113,6 +116,8 @@ def search_route(
         min_rating=min_rating,
         min_spice=min_spice,
         max_spice=max_spice,
+        nutrition_goals=ng_list,
+        prefer_cheaper=prefer_cheaper,
         limit=limit,
         channel="api",
     )

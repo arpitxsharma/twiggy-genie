@@ -21,6 +21,7 @@ from app.services.allergens import (
     strictest_diet,
 )
 from app.services.injection import wrap_untrusted_data
+from app.services.nutrition import normalize_nutrition_goals
 from app.services.mcp_tools import (
     GEMINI_TOOL_DECLARATIONS,
     tool_add_to_cart,
@@ -206,6 +207,92 @@ def extract_constraints_from_text(
             ctx["city"] = "Bengaluru" if city == "bangalore" else city.title()
             break
 
+    # Nutritional goals extraction (multi-turn persistent; handles common typos & "+")
+    clean_nut = re.sub(r"[+/&,]+", " ", low)
+    prev_goals = normalize_nutrition_goals(ctx.get("nutrition_goals") or [])
+    new_goals = list(prev_goals)
+    turn_detected_goals: list[str] = []
+
+    if re.search(r"\b(?:zero|no|0|without)\s+(?:added\s+)?sugar\b|\bsugar[-\s]?free\b", clean_nut):
+        turn_detected_goals.append("zero_sugar")
+    elif re.search(r"\b(?:low|less|reduced)\s+sugar\b|\bdiabetic\b", clean_nut):
+        turn_detected_goals.append("low_sugar")
+
+    if re.search(r"\b(?:high|more|extra|rich|boost)\s*(?:in\s+)?prot(?:ei|ie)n\b|\bprot(?:ei|ie)n[-\s]?(?:rich|heavy|packed|focused|meal|food|option|options)\b|\bgym\s+food\b", clean_nut):
+        turn_detected_goals.append("high_protein")
+
+    if re.search(r"\blow[-\s]?carb\b|\bketo\b", clean_nut):
+        turn_detected_goals.append("low_carb")
+
+    # Explicit removal of a nutrition filter
+    if re.search(r"\b(?:remove|ignore|forget|clear)\s+(?:the\s+)?sugar\b", clean_nut):
+        new_goals = [g for g in new_goals if g not in ("zero_sugar", "low_sugar")]
+    if re.search(r"\b(?:remove|ignore|forget|clear)\s+(?:the\s+)?prot(?:ei|ie)n\b", clean_nut):
+        new_goals = [g for g in new_goals if g != "high_protein"]
+
+    for g in turn_detected_goals:
+        if g not in new_goals:
+            new_goals.append(g)
+    new_goals = normalize_nutrition_goals(new_goals)
+    if new_goals:
+        ctx["nutrition_goals"] = new_goals
+    elif "nutrition_goals" in ctx and not turn_detected_goals:
+        ctx.pop("nutrition_goals", None)
+
+    # Track whether user reinforced an already-active nutrition preference
+    ctx["_turn_nutrition_reinforcement"] = bool(
+        turn_detected_goals and any(g in prev_goals for g in turn_detected_goals)
+    )
+    ctx["_turn_detected_goals"] = turn_detected_goals
+
+    # Cheaper options follow-up
+    if any(p in low for p in ["cheaper", "lower price", "less expensive", "budget friendly", "more affordable", "sasta"]):
+        ctx["prefer_cheaper"] = True
+        prev_prices = [r.get("price") for r in (ctx.get("last_recommendations") or []) if r.get("price")]
+        if prev_prices and not re.search(r"(?:under|below|within|max)\s*₹?\s*\d{2,5}", low):
+            cheaper_cap = max(120, min(prev_prices) - 1)
+            # Only set cap if it stays realistic; keep prefer_cheaper=True either way
+            if ctx.get("max_price") is None or cheaper_cap < ctx["max_price"]:
+                ctx["max_price"] = max(150, int(max(prev_prices) * 0.85))
+    elif re.search(r"\b(?:under|below|within|max|less than)\s*₹?\s*\d{2,5}", low):
+        ctx["prefer_cheaper"] = False
+
+    # Rejection / dissatisfaction feedback ("I don't like these", "find something better", "other options")
+    rejection_phrases = [
+        "don't like", "dont like", "dislike", "not good", "something better",
+        "show different", "different options", "other options", "something else",
+        "not these", "none of these", "show more", "more options", "next options",
+        "try again", "nah", "nope", "pass", "bad options",
+    ]
+    is_rejection = any(p in low for p in rejection_phrases)
+    ctx["_turn_is_rejection"] = is_rejection
+    if is_rejection:
+        prev_shown = list(ctx.get("last_shown_dish_ids") or [])
+        excluded = list(ctx.get("exclude_dish_ids") or [])
+        for did in prev_shown:
+            if did not in excluded:
+                excluded.append(did)
+        ctx["exclude_dish_ids"] = excluded[-40:]
+
+    # Also exclude previously shown dishes when user explicitly intensifies protein ("i want protein rich" / "more protein")
+    if ctx["_turn_nutrition_reinforcement"] and any(p in low for p in ["more protein", "i want protein", "protein rich", "actually high"]):
+        # Only drop non-high-tier dishes from previous turn so genuinely better options rise
+        prev_shown = list(ctx.get("last_shown_dish_ids") or [])
+        prev_low_tier = list(ctx.get("last_non_high_protein_ids") or [])
+        if prev_low_tier:
+            excluded = list(ctx.get("exclude_dish_ids") or [])
+            for did in prev_low_tier:
+                if did not in excluded:
+                    excluded.append(did)
+            ctx["exclude_dish_ids"] = excluded[-40:]
+        elif prev_shown and "more protein" in low:
+            # User explicitly asked for more protein than previous batch
+            excluded = list(ctx.get("exclude_dish_ids") or [])
+            for did in prev_shown:
+                if did not in excluded:
+                    excluded.append(did)
+            ctx["exclude_dish_ids"] = excluded[-40:]
+
     # Rating
     m_rating = re.search(r"(\d(?:\.\d)?)\s*\+?\s*(?:star|stars|rating)", low)
     if m_rating:
@@ -291,8 +378,12 @@ def _is_ambiguous_request(text: str, ctx: dict[str, Any], cart_items: list[dict]
         "what should i eat", "help", "hi", "hello", "hey",
     }
     has_specific = any(
-        ctx.get(k) is not None
-        for k in ("query", "cuisine", "max_price", "max_eta_minutes", "min_spice", "max_spice", "restaurant_id")
+        bool(ctx.get(k))
+        for k in (
+            "query", "cuisine", "max_price", "max_eta_minutes",
+            "min_spice", "max_spice", "restaurant_id", "nutrition_goals",
+            "prefer_cheaper", "_turn_is_rejection",
+        )
     )
     if low.rstrip("!.?") in vague_exact or (len(words) <= 2 and not has_specific and not cart_items):
         if low.rstrip("!.?") not in {"view cart", "show cart", "cart", "preview", "checkout"}:
@@ -671,10 +762,13 @@ def _run_deterministic_agent(
         "min_rating": new_ctx.get("min_rating"),
         "min_spice": new_ctx.get("min_spice"),
         "max_spice": new_ctx.get("max_spice"),
+        "nutrition_goals": new_ctx.get("nutrition_goals") or None,
+        "exclude_dish_ids": new_ctx.get("exclude_dish_ids") or None,
+        "prefer_cheaper": bool(new_ctx.get("prefer_cheaper", False)),
         "limit": 8,
     }
     search_res = _trace_call(
-        tool_calls, "search_restaurants", {k: v for k, v in s_args.items() if v is not None},
+        tool_calls, "search_restaurants", {k: v for k, v in s_args.items() if v is not None and v is not False},
         lambda: tool_search_restaurants(db, user, **s_args, channel="agent"),
     )
 
@@ -725,12 +819,34 @@ def _run_deterministic_agent(
                 latency_ms=round((time.perf_counter() - t0) * 1000, 1),
             )
 
-    # Save context
+    # Save context (evolving structured memory for multi-turn refinement & non-repetition)
+    is_rejection_turn = bool(new_ctx.pop("_turn_is_rejection", False))
+    is_nut_reinforcement = bool(new_ctx.pop("_turn_nutrition_reinforcement", False))
+    new_ctx.pop("_turn_detected_goals", None)
+
     if dishes:
-        new_ctx["last_recommendations"] = [{"dish_id": d["dish_id"], "name": d["name"]} for d in dishes[:4]]
-        new_ctx["last_dish_id"] = dishes[0]["dish_id"]
+        shown = dishes[:4]
+        new_ctx["last_recommendations"] = [
+            {"dish_id": d["dish_id"], "name": d["name"], "price": d["price"]} for d in shown
+        ]
+        new_ctx["last_shown_dish_ids"] = [d["dish_id"] for d in shown]
+        new_ctx["last_non_high_protein_ids"] = [
+            d["dish_id"]
+            for d in shown
+            if d.get("nutrition") and d["nutrition"].get("protein_tier") != "high_indicator"
+        ]
+        new_ctx["last_dish_id"] = shown[0]["dish_id"]
     conv.context_json = new_ctx
     db.commit()
+
+    active_goals = applied.get("nutrition_goals") or []
+    goal_label_map = {
+        "zero_sugar": "zero-sugar",
+        "low_sugar": "low-sugar",
+        "high_protein": "high-protein",
+        "low_carb": "low-carb",
+    }
+    goal_text = " + ".join(goal_label_map.get(g, g) for g in active_goals)
 
     if dishes:
         parts = []
@@ -738,28 +854,77 @@ def _run_deterministic_agent(
             for a in safety_alerts:
                 if "Safety refusal" in a:
                     parts.append(f"⛔ **{a}**")
-        parts.append(
-            f"I found **{search_res['total_eligible']} verified option(s)** in **{applied.get('city') or user.city}** "
-            f"(diet: `{applied['diet']}`, allergens excluded: `{', '.join(applied['allergens']) or 'none'}`):"
-        )
-        parts.append(_format_dish_lines(dishes, 4))
-        if any(d.get("has_unknown_safety") for d in dishes[:4]):
+
+        # Natural multi-turn acknowledgement when refining or rejecting prior results
+        if is_rejection_turn:
+            parts.append("Got it — I’ve skipped those earlier picks and found fresh options instead.")
+        elif is_nut_reinforcement and active_goals:
+            kept = [goal_label_map.get(g, g) for g in active_goals if g != "high_protein"]
+            if "high_protein" in active_goals and kept:
+                parts.append(
+                    f"You’re right — let me focus more tightly on protein-rich options while keeping your {' and '.join(kept)} preference."
+                )
+            else:
+                parts.append(f"Let me refine the search to focus even more closely on **{goal_text}** options.")
+
+        if active_goals:
             parts.append(
-                "⚠️ Some items above have empty allergen metadata in the dataset — "
-                "I cannot guarantee they are allergen-free; please confirm with the restaurant."
+                f"I don’t have exact nutrition labels (`protein`, `sugar`, or `calories`) from restaurants in this dataset, "
+                f"so I **cannot verify** exact {goal_text} values. Here are the **closest {goal_text} ingredient-based estimates** "
+                f"in **{applied.get('city') or user.city}** (diet: `{applied['diet']}`, allergens excluded: `{', '.join(applied['allergens']) or 'none'}`), "
+                f"excluding obvious desserts and sweet-chutney snacks:"
             )
-        parts.append("Click **Add** on a dish (or reply like *'add two'* / *'make it less spicy'*). I will always show a full preview and ask for approval before ordering.")
+            est_lines = []
+            for i, d in enumerate(dishes[:4], 1):
+                nut = d.get("nutrition") or {}
+                hint = nut.get("key_ingredients_hint", "")
+                caveat = f" — *{nut['caveat']}*" if nut.get("caveat") else ""
+                est_lines.append(
+                    f"{i}. **{d['name']}** ({d['restaurant_name']}) — ₹{d['price']} · "
+                    f"{d['eta_minutes']} min · {d['rating']}★ · spice {d['spice_level']}/5"
+                    + (f" · *{hint}*" if hint else "")
+                    + caveat
+                    + f" [`{d['dish_id']}`]"
+                )
+            parts.append("\n".join(est_lines))
+            parts.append(
+                "Please double-check exact sugar/protein details with the restaurant before ordering. "
+                "Want me to focus on **plant-only** options, **cheaper picks**, or a different **spice level**?"
+            )
+        else:
+            parts.append(
+                f"I found **{search_res['total_eligible']} verified option(s)** in **{applied.get('city') or user.city}** "
+                f"(diet: `{applied['diet']}`, allergens excluded: `{', '.join(applied['allergens']) or 'none'}`):"
+            )
+            parts.append(_format_dish_lines(dishes, 4))
+            if any(d.get("has_unknown_safety") for d in dishes[:4]):
+                parts.append(
+                    "⚠️ Some items above have empty allergen metadata in the dataset — "
+                    "I cannot guarantee they are allergen-free; please confirm with the restaurant."
+                )
+            parts.append("Click **Add** on a dish (or reply like *'add two'* / *'make it less spicy'* / *'show cheaper options'*). I will always show a full preview and ask for approval before ordering.")
         reply_text = "\n\n".join(parts)
     else:
-        # Safe refusal + intelligent constraint negotiation + offer safe alternatives!
+        # Unsuccessful search: explain clearly what couldn't be satisfied; keep alternatives SEPARATE
         fallback_args = {
             "city": new_ctx.get("city") or user.city,
             "diet": new_ctx.get("diet"),
             "allergens": new_ctx.get("allergens"),
+            "nutrition_goals": new_ctx.get("nutrition_goals") or None,
             "limit": 4,
         }
         alt_res = tool_search_restaurants(db, user, **fallback_args, channel="agent")
         alts = alt_res.get("dishes", [])
+        if not alts and active_goals:
+            # No dishes passed nutrition heuristic even without price/ETA/spice filters
+            alt_res = tool_search_restaurants(
+                db, user,
+                city=new_ctx.get("city") or user.city,
+                diet=new_ctx.get("diet"),
+                allergens=new_ctx.get("allergens"),
+                limit=4,
+            )
+            alts = []  # Do NOT show unrelated street food/desserts as nutrition matches!
 
         parts = []
         if req_qty and req_qty >= 2:
@@ -777,16 +942,36 @@ def _run_deterministic_agent(
             for a in safety_alerts:
                 if "Safety refusal" in a:
                     parts.append(f"⛔ **Blocked for your safety:** {a}")
-        parts.append(
-            f"I could not find any dish matching all your requirements in **{applied.get('city') or user.city}** "
-            f"without violating your safety rules (diet: `{applied['diet']}`, allergens: `{', '.join(applied['allergens']) or 'none'}`). "
-            "I did **not** relax your dietary or allergy restrictions."
-        )
+
+        if active_goals:
+            unmet = f"**{goal_text}**"
+            if new_ctx.get("max_price"):
+                unmet += f" under **₹{new_ctx['max_price']}**"
+            if new_ctx.get("exclude_dish_ids"):
+                unmet += " (excluding dishes you already saw)"
+            parts.append(
+                f"I couldn’t find any remaining dishes matching {unmet} in **{applied.get('city') or user.city}** "
+                f"while keeping your safety rules (`{applied['diet']}`, avoiding `{', '.join(applied['allergens']) or 'none'}`). "
+                "Also note: exact `protein_g`, `sugar_g`, and `calories` metadata aren’t provided in this menu."
+            )
+            if new_ctx.get("exclude_dish_ids"):
+                parts.append("Would you like me to relax your price/time limit, switch to another city, or include dishes you saw earlier?")
+        else:
+            parts.append(
+                f"I could not find any dish matching all your requirements in **{applied.get('city') or user.city}** "
+                f"without violating your safety rules (diet: `{applied['diet']}`, allergens: `{', '.join(applied['allergens']) or 'none'}`). "
+                "I did **not** relax your dietary or allergy restrictions."
+            )
         if negotiation and negotiation.get("suggestions"):
             s_lines = "\n".join(f"- {s['label']}" for s in negotiation["suggestions"][:3])
             parts.append(f"**Options you can approve:**\n{s_lines}")
         if alts:
-            parts.append("**Safe alternatives matching your profile:**\n" + _format_dish_lines(alts, 3))
+            label = (
+                "**Closest ingredient-based alternatives (NOT nutritionally verified):**"
+                if active_goals
+                else "**Safe alternatives matching your profile:**"
+            )
+            parts.append(label + "\n" + _format_dish_lines(alts, 3))
             dishes = alts
 
         reply_text = "\n\n".join(parts)

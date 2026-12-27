@@ -57,6 +57,17 @@ export interface DishRecommendation {
   has_unknown_safety: boolean
   rank_score: number
   rank_explanation: string
+  nutrition?: {
+    has_verified_nutrition: boolean
+    missing_fields: string[]
+    protein_tier: string
+    sugar_tier: string
+    key_ingredients_hint: string
+    caveat?: string | null
+    protein_note?: string
+    sugar_note?: string
+  } | null
+  nutrition_match_tier?: 'none' | 'ingredient_estimate' | 'mismatch'
   constraints: ConstraintCheck[]
 }
 

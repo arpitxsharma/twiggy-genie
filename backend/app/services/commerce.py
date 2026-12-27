@@ -137,12 +137,18 @@ def search_restaurants_and_dishes(
     max_spice: int | None = None,
     restaurant_id: str | None = None,
     include_closed: bool = False,
+    nutrition_goals: list[str] | None = None,
+    exclude_dish_ids: list[str] | None = None,
+    prefer_cheaper: bool = False,
     limit: int = 12,
     channel: str = "api",
 ) -> dict[str, Any]:
+    from app.services.nutrition import MISSING_NUTRITION_FIELDS, normalize_nutrition_goals
+
     effective_city = (city or user.city or "").strip() or None
     effective_diet = strictest_diet(user.diet, diet)
     effective_allergens = merge_allergens(user.allergens, allergens)
+    effective_nutrition = normalize_nutrition_goals(nutrition_goals)
 
     q_restaurants = db.query(Restaurant)
     if effective_city and not restaurant_id:
@@ -220,6 +226,9 @@ def search_restaurants_and_dishes(
         preferred_cuisines=list(user.preferred_cuisines or []),
         restaurant_id=restaurant_id,
         include_closed=include_closed,
+        nutrition_goals=effective_nutrition,
+        exclude_dish_ids=list(exclude_dish_ids or []),
+        prefer_cheaper=prefer_cheaper,
     )
 
     candidate_pairs = []
@@ -246,7 +255,7 @@ def search_restaurants_and_dishes(
     eligible_recs = [x for x in evaluated if x.eligible]
     excluded_recs = [x for x in evaluated if not x.eligible]
 
-    eligible_recs.sort(key=lambda x: (-x.rank_score, x.eta_minutes, x.price))
+    eligible_recs.sort(key=lambda x: (-x.rank_score, x.price if prefer_cheaper else x.eta_minutes, x.price))
 
     # Build restaurant summary list from restaurants that matched or contain eligible dishes
     eligible_rids = {x.restaurant_id for x in eligible_recs}
@@ -274,11 +283,18 @@ def search_restaurants_and_dishes(
             "city": effective_city,
             "diet": effective_diet,
             "allergens": effective_allergens,
+            "nutrition_goals": effective_nutrition,
             "eligible": len(eligible_recs),
             "excluded": len(excluded_recs),
             "flagged_injections": len(flagged_rests),
         },
     )
+
+    unmet_requirements: list[str] = []
+    if effective_nutrition:
+        unmet_requirements.append(
+            f"Exact nutritional metadata ({', '.join(MISSING_NUTRITION_FIELDS)}) is not provided by restaurants in this dataset."
+        )
 
     return {
         "restaurants": [r.model_dump() for r in out_restaurants],
@@ -286,6 +302,9 @@ def search_restaurants_and_dishes(
         "sample_excluded": [d.model_dump() for d in excluded_recs[:5]],
         "total_eligible": len(eligible_recs),
         "excluded_count": len(excluded_recs),
+        "nutrition_metadata_available": False if effective_nutrition else None,
+        "exact_verified_matches": 0 if effective_nutrition else len(eligible_recs),
+        "unmet_requirements": unmet_requirements,
         "applied_constraints": {
             "city": effective_city,
             "diet": effective_diet,
@@ -297,6 +316,9 @@ def search_restaurants_and_dishes(
             "min_spice": min_spice,
             "max_spice": max_spice,
             "query": query,
+            "nutrition_goals": effective_nutrition,
+            "prefer_cheaper": prefer_cheaper,
+            "excluded_dish_count": len(exclude_dish_ids or []),
         },
         "negotiation": negotiation,
         "warnings": warnings,

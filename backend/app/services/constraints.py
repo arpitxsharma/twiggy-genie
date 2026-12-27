@@ -12,6 +12,11 @@ from app.services.allergens import (
     strictest_diet,
 )
 from app.services.eta import calculate_eta
+from app.services.nutrition import (
+    estimate_dish_nutrition,
+    evaluate_nutrition_goal,
+    normalize_nutrition_goals,
+)
 
 
 @dataclass
@@ -33,6 +38,9 @@ class SearchConstraints:
     restaurant_id: str | None = None
     include_closed: bool = False
     only_verified_allergens: bool = False
+    nutrition_goals: list[str] = field(default_factory=list)
+    exclude_dish_ids: list[str] = field(default_factory=list)
+    prefer_cheaper: bool = False
 
 
 # Configurable transparent deterministic ranking weights
@@ -208,21 +216,87 @@ def evaluate_dish(
             )
         )
 
-    # 8. Deterministic transparent ranking (applied only meaningfully after hard constraints)
+    # 7b. Nutritional goals (dish-name heuristics only — NEVER labeled VERIFIED!)
+    nutrition = estimate_dish_nutrition(dish.name, restaurant.cuisine)
+    norm_goals = normalize_nutrition_goals(c.nutrition_goals)
+    nutrition_points = 0.0
+    nutrition_match_tier = "none"
+    nutrition_failed = False
+
+    if norm_goals:
+        nutrition_match_tier = "ingredient_estimate"
+        has_unknown_safety = True
+        goal_labels = {
+            "zero_sugar": "Zero sugar",
+            "low_sugar": "Low sugar",
+            "high_protein": "High protein",
+            "low_carb": "Low carb",
+        }
+        for g in norm_goals:
+            st, reason, pts = evaluate_nutrition_goal(g, nutrition)
+            nutrition_points += pts
+            if st == "FAILED":
+                eligible = False
+                nutrition_failed = True
+                nutrition_match_tier = "mismatch"
+            checks.append(
+                ConstraintCheck(
+                    name=goal_labels.get(g, g),
+                    kind="soft",
+                    status=st,  # strictly UNKNOWN or FAILED — never VERIFIED without macro metadata
+                    reason=reason,
+                    evidence_source="dish.name heuristic (no protein_g/sugar_g metadata)",
+                )
+            )
+
+    # 7c. Excluded dishes (from user feedback / rejection)
+    excluded_set = {x.upper() for x in (c.exclude_dish_ids or [])}
+    if dish.id.upper() in excluded_set:
+        eligible = False
+        checks.append(
+            ConstraintCheck(
+                name="Not previously rejected",
+                kind="soft",
+                status="FAILED",
+                reason="Excluded because you asked for different options.",
+                evidence_source="conversation.feedback",
+            )
+        )
+
+    # 8. Deterministic transparent ranking (intent/nutrition relevance strictly FIRST!)
     score = 0.0
     reasons: list[str] = []
 
     if eligible:
+        if norm_goals and not nutrition_failed:
+            score += max(0.0, nutrition_points)
+            if "high_protein" in norm_goals and nutrition["protein_tier"] == "high_indicator":
+                reasons.append(f"protein-rich hint ({nutrition['key_ingredients_hint']})")
+            elif "high_protein" in norm_goals and nutrition["protein_tier"] == "moderate_indicator":
+                reasons.append(f"moderate protein hint ({nutrition['key_ingredients_hint']})")
+            if any(g in norm_goals for g in ("zero_sugar", "low_sugar")):
+                if nutrition["sugar_tier"] == "savory_no_sugar_added_indicator":
+                    reasons.append("savoury dish (sugar unverified)")
+                elif nutrition["sugar_tier"] == "uncertain_sauce":
+                    reasons.append("sauce sugar uncertain")
+
         d_norm = max(0.0, min(1.0, (dish.rating - 3.0) / 2.0))
         r_norm = max(0.0, min(1.0, (restaurant.rating - 3.0) / 2.0))
         price_cap = c.max_price if c.max_price and c.max_price > 0 else 700
         p_norm = max(0.0, min(1.0, 1.0 - (dish.price / max(price_cap, 100))))
         eta_norm = max(0.0, min(1.0, 1.0 - (eta_min / 60.0)))
 
-        score += d_norm * RANK_WEIGHTS["dish_rating"]
-        score += r_norm * RANK_WEIGHTS["restaurant_rating"]
-        score += p_norm * RANK_WEIGHTS["price_value"]
-        score += eta_norm * RANK_WEIGHTS["eta_speed"]
+        # Scale generic popularity weights down when nutritional relevance is primary
+        if norm_goals:
+            score += d_norm * 10.0
+            score += r_norm * 6.0
+            score += p_norm * (22.0 if c.prefer_cheaper else 8.0)
+            score += eta_norm * 6.0
+        else:
+            score += d_norm * RANK_WEIGHTS["dish_rating"]
+            score += r_norm * RANK_WEIGHTS["restaurant_rating"]
+            score += p_norm * (34.0 if c.prefer_cheaper else RANK_WEIGHTS["price_value"])
+            score += eta_norm * RANK_WEIGHTS["eta_speed"]
 
         target_spice = c.preferred_spice
         if target_spice is None and c.min_spice is not None:
@@ -232,11 +306,11 @@ def evaluate_dish(
         if target_spice is not None:
             sp_diff = abs(dish.spice_level - target_spice)
             sp_norm = max(0.0, 1.0 - sp_diff / 5.0)
-            score += sp_norm * RANK_WEIGHTS["spice_match"]
-            if sp_diff <= 1:
+            score += sp_norm * (4.0 if norm_goals else RANK_WEIGHTS["spice_match"])
+            if sp_diff <= 1 and not norm_goals:
                 reasons.append(f"spice {dish.spice_level}/5")
         else:
-            score += 0.5 * RANK_WEIGHTS["spice_match"]
+            score += 0.5 * (4.0 if norm_goals else RANK_WEIGHTS["spice_match"])
 
         pref_cuisines = [x.lower() for x in (c.preferred_cuisines or [])]
         if c.cuisine and restaurant.cuisine.lower() == c.cuisine.lower():
@@ -244,26 +318,27 @@ def evaluate_dish(
             reasons.append(f"{restaurant.cuisine}")
         elif restaurant.cuisine.lower() in pref_cuisines:
             score += RANK_WEIGHTS["cuisine_match"]
-            reasons.append(f"preferred cuisine")
+            reasons.append("preferred cuisine")
 
-        # Small tie-break preference for declared allergen metadata over empty metadata
         if all_allergens and allergen_data_status == "DECLARED":
             score += 2.0
-            reasons.append("allergens verified from metadata")
+            reasons.append("allergens checked from metadata")
         elif all_allergens and allergen_data_status == "UNKNOWN_EMPTY":
-            reasons.append("allergen metadata incomplete (confirm with kitchen)")
+            reasons.append("allergen metadata incomplete")
 
-        if dish.rating >= 4.4:
+        if c.prefer_cheaper:
+            reasons.insert(0, f"lower price (₹{dish.price})")
+        elif not norm_goals and dish.rating >= 4.4:
             reasons.insert(0, f"high dish rating ({dish.rating})")
-        if eta_min <= 28:
+        if not norm_goals and eta_min <= 28:
             reasons.append(f"fast ETA ({eta_min}m)")
-        if dish.price <= 220:
+        if not norm_goals and dish.price <= 220:
             reasons.append(f"good value (₹{dish.price})")
 
         explanation = (
             "Ranked for " + ", ".join(reasons[:3]) + "."
             if reasons
-            else f"Eligible match: ₹{dish.price}, {eta_min}m ETA, {dish.rating}★."
+            else f"Match: ₹{dish.price}, {eta_min}m ETA, {dish.rating}★."
         )
     else:
         failed_names = [ch.name for ch in checks if ch.status == "FAILED"]
@@ -293,6 +368,8 @@ def evaluate_dish(
         has_unknown_safety=has_unknown_safety,
         rank_score=round(score, 2),
         rank_explanation=explanation,
+        nutrition=nutrition if norm_goals else None,
+        nutrition_match_tier=nutrition_match_tier,
         constraints=checks,
     )
 

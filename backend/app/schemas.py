@@ -125,6 +125,8 @@ class DishRecommendation(BaseModel):
     has_unknown_safety: bool
     rank_score: float
     rank_explanation: str
+    nutrition: dict[str, Any] | None = None
+    nutrition_match_tier: Literal["none", "ingredient_estimate", "mismatch"] = "none"
     constraints: list[ConstraintCheck]
 
 

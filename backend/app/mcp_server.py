@@ -99,6 +99,9 @@ def search_restaurants(
     min_rating: float | None = None,
     min_spice: int | None = None,
     max_spice: int | None = None,
+    nutrition_goals: list[str] | None = None,
+    exclude_dish_ids: list[str] | None = None,
+    prefer_cheaper: bool = False,
     limit: int = 10,
 ) -> dict[str, Any]:
     return _with_user_db(
@@ -115,6 +118,9 @@ def search_restaurants(
             min_rating=min_rating,
             min_spice=min_spice,
             max_spice=max_spice,
+            nutrition_goals=nutrition_goals,
+            exclude_dish_ids=exclude_dish_ids,
+            prefer_cheaper=prefer_cheaper,
             limit=limit,
             channel="mcp",
         )

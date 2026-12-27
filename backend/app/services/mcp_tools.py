@@ -65,6 +65,9 @@ def tool_search_restaurants(
     min_rating: float | None = None,
     min_spice: int | None = None,
     max_spice: int | None = None,
+    nutrition_goals: list[str] | None = None,
+    exclude_dish_ids: list[str] | None = None,
+    prefer_cheaper: bool = False,
     limit: int = 10,
     channel: str = "mcp",
 ) -> dict[str, Any]:
@@ -81,6 +84,9 @@ def tool_search_restaurants(
         min_rating=min_rating,
         min_spice=min_spice,
         max_spice=max_spice,
+        nutrition_goals=nutrition_goals,
+        exclude_dish_ids=exclude_dish_ids,
+        prefer_cheaper=prefer_cheaper,
         limit=limit,
         channel=channel,
     )
@@ -213,6 +219,17 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
                 "min_rating": {"type": "NUMBER", "description": "Minimum dish/restaurant rating"},
                 "min_spice": {"type": "INTEGER", "description": "Minimum spice level 0-5 (use 3 or 4 for spicy)"},
                 "max_spice": {"type": "INTEGER", "description": "Maximum spice level 0-5 (use 1 or 2 for mild/light)"},
+                "nutrition_goals": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                    "description": "Nutritional preferences such as zero_sugar, low_sugar, high_protein, low_carb (estimated from ingredients; never claimed macro-verified).",
+                },
+                "exclude_dish_ids": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                    "description": "Dish IDs to exclude when the user rejects prior suggestions.",
+                },
+                "prefer_cheaper": {"type": "BOOLEAN", "description": "Boost lower-priced dishes when user asks for cheaper options."},
                 "limit": {"type": "INTEGER", "description": "Max dishes to return"},
             },
         },
