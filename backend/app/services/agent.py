@@ -1621,9 +1621,15 @@ def _run_deterministic_agent(
                 if new_ctx.get("min_price") is not None
                 else f"**under ₹{new_ctx['max_price']}**"
             )
+            if new_ctx.get("min_price") is not None and actual_max_p is not None and new_ctx["min_price"] > actual_max_p:
+                range_note = f"the highest-priced single dish here is **₹{actual_max_p}**"
+            elif new_ctx.get("max_price") is not None and actual_min_p is not None and new_ctx["max_price"] < actual_min_p:
+                range_note = f"the lowest-priced single dish here is **₹{actual_min_p}**"
+            else:
+                range_note = f"available single dishes checked range up to **₹{actual_max_p}**"
             parts.append(
                 f"There are no single **{want_txt or 'matching'}** dishes in **{applied.get('city') or user.city}** "
-                f"priced {req_range} (single dishes here range from **₹{actual_min_p} to ₹{actual_max_p}** "
+                f"priced {req_range} ({range_note} "
                 f"under your safety rules: `{applied['diet']}`, avoiding `{', '.join(applied['allergens']) or 'none'}`)."
             )
         elif new_ctx.get("required_tags") or new_ctx.get("avoid_tags"):

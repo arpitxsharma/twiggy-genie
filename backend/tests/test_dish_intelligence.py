@@ -180,7 +180,7 @@ def test_price_ranges_and_honest_out_of_range_response(client):
     out_r = client.post("/api/chat", json={"message": "something spicy 500–1000 range"}, headers=h_pune).json()
     low = out_r["reply"].lower()
     assert "no single" in low and "₹500–₹1000" in out_r["reply"]
-    assert "range from" in low
+    assert "highest-priced single dish" in low
     # Must show HIGHEST-priced spicy picks (never ₹114 Pav Bhaji at top!)
     prices = [d["price"] for d in out_r["recommendations"]]
     assert prices[0] >= 300, f"Expected highest-priced spicy pick first, got {prices}"
