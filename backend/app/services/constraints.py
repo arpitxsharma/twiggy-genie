@@ -32,6 +32,7 @@ class SearchConstraints:
     user_lng: float | None = None
     query: str | None = None
     cuisine: str | None = None
+    min_price: int | None = None
     max_price: int | None = None
     max_eta_minutes: int | None = None
     min_rating: float | None = None
@@ -166,8 +167,34 @@ def evaluate_dish(
             )
         )
 
-    # 5. Price constraint
-    if c.max_price is not None:
+    # 5. Price constraint (supports min_price, max_price, and ranges like ₹500–₹1000)
+    if c.min_price is not None and c.max_price is not None:
+        price_ok = c.min_price <= dish.price <= c.max_price
+        if not price_ok:
+            eligible = False
+        checks.append(
+            ConstraintCheck(
+                name=f"Price ₹{c.min_price}–₹{c.max_price}",
+                kind="soft",
+                status="VERIFIED" if price_ok else "FAILED",
+                reason=f"Menu price is ₹{dish.price}.",
+                evidence_source="dish.price",
+            )
+        )
+    elif c.min_price is not None:
+        price_ok = dish.price >= c.min_price
+        if not price_ok:
+            eligible = False
+        checks.append(
+            ConstraintCheck(
+                name=f"Price ≥ ₹{c.min_price}",
+                kind="soft",
+                status="VERIFIED" if price_ok else "FAILED",
+                reason=f"Menu price is ₹{dish.price}.",
+                evidence_source="dish.price",
+            )
+        )
+    elif c.max_price is not None:
         price_ok = dish.price <= c.max_price
         if not price_ok:
             eligible = False

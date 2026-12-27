@@ -145,3 +145,50 @@ def test_multiturn_switch_spicier_cheaper_and_negation(client):
     t6 = client.post("/api/chat", json={"message": "no fried", "conversation_id": cid}, headers=h).json()
     for d in t6["recommendations"]:
         assert "fried" not in get_dish_profile(d["name"]).tags
+
+
+def test_small_talk_and_off_topic_never_dump_365_dishes(client):
+    h = _eval_headers(client, diet="veg", allergens=["shellfish"], city="Pune")
+    for msg in (
+        "how are you",
+        "what's up",
+        "who are you",
+        "what can you do",
+        "thanks",
+        "ok",
+        "tell me a joke",
+        "my profile",
+        "what is the capital of france",
+    ):
+        data = client.post("/api/chat", json={"message": msg}, headers=h).json()
+        assert data["recommendations"] == [], f"Unexpected dish dump for '{msg}': {data['recommendations']}"
+        assert data["tool_calls"] == [], f"Should not search restaurants for '{msg}': {data['tool_calls']}"
+        assert "365 verified" not in data["reply"]
+        assert len(data["reply"]) > 10
+
+
+def test_price_ranges_and_honest_out_of_range_response(client):
+    # Exact range in Pune (veg spicy ₹200–₹300)
+    h_pune = _eval_headers(client, diet="veg", allergens=["shellfish"], city="Pune")
+    in_r = client.post("/api/chat", json={"message": "something spicy 200-300 range"}, headers=h_pune).json()
+    assert in_r["recommendations"]
+    for d in in_r["recommendations"]:
+        assert 200 <= d["price"] <= 300, f"Out-of-range dish returned for 200-300: {d['name']} ₹{d['price']}"
+        assert d["spice_level"] >= 3
+
+    # Out-of-range en-dash query from user screenshot ("something spicy 500–1000 range")
+    out_r = client.post("/api/chat", json={"message": "something spicy 500–1000 range"}, headers=h_pune).json()
+    low = out_r["reply"].lower()
+    assert "no single" in low and "₹500–₹1000" in out_r["reply"]
+    assert "range from" in low
+    # Must show HIGHEST-priced spicy picks (never ₹114 Pav Bhaji at top!)
+    prices = [d["price"] for d in out_r["recommendations"]]
+    assert prices[0] >= 300, f"Expected highest-priced spicy pick first, got {prices}"
+    assert prices == sorted(prices, reverse=True)
+
+    # Actual ₹500–₹700 single dishes exist in Mumbai nonveg
+    h_mum = _eval_headers(client, diet="nonveg", allergens=[], city="Mumbai")
+    mum_r = client.post("/api/chat", json={"message": "between 500 and 700"}, headers=h_mum).json()
+    assert mum_r["recommendations"]
+    for d in mum_r["recommendations"]:
+        assert 500 <= d["price"] <= 700, f"Out-of-range Mumbai dish: {d['name']} ₹{d['price']}"

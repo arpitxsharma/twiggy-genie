@@ -283,6 +283,13 @@ def _describe_intent_label(ctx: dict[str, Any]) -> str:
     elif sort_by == "rating_desc":
         bits.append("top-rated")
 
+    if ctx.get("min_price") is not None and ctx.get("max_price") is not None:
+        bits.append(f"₹{ctx['min_price']}–₹{ctx['max_price']}")
+    elif ctx.get("min_price") is not None:
+        bits.append(f"above ₹{ctx['min_price']}")
+    elif ctx.get("max_price") is not None:
+        bits.append(f"under ₹{ctx['max_price']}")
+
     return " · ".join(bits[:4])
 
 
@@ -477,7 +484,7 @@ def extract_constraints_from_text(
     )
     if is_fresh_intent:
         for stale_k in (
-            "query", "cuisine", "min_spice", "max_spice", "max_price", "max_eta_minutes",
+            "query", "cuisine", "min_spice", "max_spice", "min_price", "max_price", "max_eta_minutes",
             "min_rating", "preferred_temps", "required_tags", "avoid_tags", "sort_by",
             "prefer_cheaper", "exclude_dish_ids", "_intent_theme", "_unlisted_match", "_chill_vibe",
             "restaurant_id", "restaurant_query", "requested_quantity",
@@ -531,14 +538,36 @@ def extract_constraints_from_text(
         if unlisted_match.get("temp") == "hot" and not has_cold:
             ctx["preferred_temps"] = ["hot", "warm"]
 
-    # Budget extraction ("under 300", "below ₹350", "within rs 200", "max 400")
-    m_price = re.search(r"(?:under|below|within|max|less than|<=|₹|rs\.?)\s*₹?\s*(\d{2,5})", low)
-    if m_price:
-        ctx["max_price"] = int(m_price.group(1))
+    # Budget & price-range extraction (supports "500-1000", "500–1000", "between 500 and 1000",
+    # "above 300", "over 300", "around 300", "under 300", "below ₹350", "within rs 200")
+    m_range = re.search(
+        r"(?:between\s+)?₹?\s*(\d{2,5})\s*(?:[-–—]|\bto\b|\band\b)\s*₹?\s*(\d{2,5})(?:\s*(?:rs|rupees|inr|range|budget))?",
+        low,
+    )
+    if m_range:
+        lo_p, hi_p = int(m_range.group(1)), int(m_range.group(2))
+        if lo_p > hi_p:
+            lo_p, hi_p = hi_p, lo_p
+        ctx["min_price"] = lo_p
+        ctx["max_price"] = hi_p
+        ctx["prefer_cheaper"] = False
     else:
-        m_price2 = re.search(r"(\d{2,5})\s*(?:rs|rupees|inr)", low)
-        if m_price2:
-            ctx["max_price"] = int(m_price2.group(1))
+        m_min_p = re.search(r"(?:above|over|more\s+than|at\s+least|min|minimum|>=|starting\s+(?:at|from))\s*₹?\s*(\d{2,5})", low)
+        m_around = re.search(r"(?:around|about|approx(?:imately)?|~)\s*₹?\s*(\d{2,5})", low)
+        m_price = re.search(r"(?:under|below|within|max|less\s+than|<=|₹|rs\.?)\s*₹?\s*(\d{2,5})", low)
+        if m_around:
+            mid = int(m_around.group(1))
+            ctx["min_price"] = max(0, int(mid * 0.75))
+            ctx["max_price"] = int(mid * 1.25)
+        else:
+            if m_min_p:
+                ctx["min_price"] = int(m_min_p.group(1))
+            if m_price and not (m_min_p and m_price.group(1) == m_min_p.group(1)):
+                ctx["max_price"] = int(m_price.group(1))
+            else:
+                m_price2 = re.search(r"(\d{2,5})\s*(?:rs|rupees|inr)", low)
+                if m_price2 and not (m_min_p and m_price2.group(1) == m_min_p.group(1)):
+                    ctx["max_price"] = int(m_price2.group(1))
 
     # ETA extraction ("in 30 minutes", "within 25 min", "under 30 mins")
     m_eta = re.search(r"(?:in|within|under|below|<=)\s*(\d{1,3})\s*(?:min|mins|minute|minutes)", low)
@@ -746,6 +775,75 @@ def _diversify_dishes(dishes: list[dict[str, Any]], max_items: int = 4) -> list[
         else:
             tier3.append(d)
     return (tier1 + tier2 + tier3)[:max_items]
+
+
+def _handle_small_talk_or_general(message: str, user: User, ctx: dict[str, Any]) -> str | None:
+    """
+    Handle greetings, small talk, profile questions, thanks, jokes, and off-topic chat
+    naturally WITHOUT dumping 365 restaurants. Returns None for real food requests.
+    """
+    clean = re.sub(r"[!?.]+$", "", message.strip().lower()).strip()
+    clean = re.sub(r"\s+", " ", clean)
+
+    # Profile questions (answered honestly from DB!)
+    if re.search(r"\b(?:my profile|my preferences|my diet|my allerg(?:y|ies)|my budget|my city|what(?:'s| is) my (?:diet|city|budget|address|allerg))\b", clean):
+        al = ", ".join(user.allergens or []) or "none listed"
+        return (
+            f"Here’s what I have saved for you:\n"
+            f"- **City:** {user.city}\n"
+            f"- **Diet:** `{user.diet}`\n"
+            f"- **Avoiding allergens:** `{al}`\n"
+            f"- **Default budget:** ₹{user.budget}\n\n"
+            "You can update these anytime in **Profile**, or tell me what you're craving!"
+        )
+
+    # "How are you" / well-being small talk
+    if re.search(r"^(?:hey|hi|hello)?\s*,?\s*(?:how\s+are\s+you|how\s+r\s+u|hru|how'?s\s+it\s+going|how\s+are\s+u|how\s+do\s+you\s+do|how\s+have\s+you\s+been|what'?s\s+up|wassup|sup)\b", clean):
+        variants = [
+            f"Doing great and ready to help you find something delicious in **{user.city}**! What are you in the mood for — **hot & spicy**, **crispy**, **light**, or a budget like **under ₹300**?",
+            "All good here — hungry to help you order! Tell me a craving, mood, or price range and I’ll dig up the best matches.",
+        ]
+        n = int(ctx.get("_smalltalk_count", 0))
+        ctx["_smalltalk_count"] = n + 1
+        return variants[n % len(variants)]
+
+    # Greetings by time of day
+    if re.search(r"^(?:good\s+(?:morning|afternoon|evening|night)|namaste|hola|salut|vanakkam|hello\s+genie|hi\s+genie|hey\s+genie)\b", clean):
+        return (
+            f"Hey! Welcome back — I’ve got your **{user.city}** `{user.diet}` preferences loaded. "
+            "What sounds good today? Try *'something hot'*, *'cold dessert'*, or *'spicy under ₹300'*."
+        )
+
+    # Identity / capability questions
+    if re.search(r"\b(?:who\s+are\s+you|what\s+are\s+you|what\s+can\s+you\s+do|who\s+made\s+you|who\s+built\s+you|how\s+do\s+you\s+work|how\s+does\s+this\s+work)\b", clean):
+        return (
+            "I’m **Twiggy Genie**, your personal food-ordering assistant! I can:\n"
+            "- Find dishes by **craving, temperature, spice, meal type, or budget range** (e.g. *'spicy ₹200–₹400'*)\n"
+            "- Respect your **diet & allergies** (and tell you honestly when allergen or nutrition info is missing)\n"
+            "- Manage your **cart**, show a full **order preview**, and wait for your confirmation before placing anything.\n\n"
+            "What would you like to eat?"
+        )
+
+    # Thanks / goodbye / short acknowledgements
+    if re.search(r"^(?:thanks|thank\s+you|thx|ty|tysm|cheers|appreciate\s+it)\b", clean):
+        return "You’re very welcome! Let me know if you want more options, want to edit your cart, or are ready to check out."
+    if re.search(r"^(?:bye|goodbye|see\s+ya|see\s+you|cya|take\s+care|gtg)\b", clean):
+        return "Take care! Come back anytime you’re hungry."
+    if clean in {"ok", "okay", "k", "kk", "cool", "nice", "great", "awesome", "alright", "fine", "lol", "haha", "hehe", "hmm", "hm", "got it", "sure", "yes", "yeah", "yep"}:
+        return "Got it! Tell me what you feel like eating whenever you’re ready — for example, *'hot comfort food'*, *'breakfast'*, or *'cheapest veg meal'*."
+
+    # Playful food joke
+    if re.search(r"\b(?:tell\s+me\s+a\s+joke|joke|make\s+me\s+laugh)\b", clean):
+        return (
+            "Why did the masala dosa cross the road? It wanted to get to the **chutney** side! "
+            "Want me to actually find a crispy Masala Dosa nearby?"
+        )
+
+    return None
+
+
+def _is_explicit_browse_request(low: str) -> bool:
+    return bool(re.search(r"\b(?:show\s+(?:me\s+)?(?:the\s+)?(?:menu|restaurants|all|options|dishes|food)|browse|popular\s+dishes|what'?s\s+on\s+the\s+menu|what\s+do\s+you\s+have|list\s+restaurants|open\s+restaurants)\b", low))
 
 
 def _is_ambiguous_request(text: str, ctx: dict[str, Any], cart_items: list[dict]) -> str | None:
@@ -974,14 +1072,49 @@ def _run_deterministic_agent(
             latency_ms=round((time.perf_counter() - t0) * 1000, 1),
         )
 
-    # 5. Check current cart for context-aware clarification / multi-turn update
+    # 5. Check current cart & handle greetings/small talk/profile Q&A BEFORE any restaurant search!
     current_cart = tool_view_cart(db, user)["cart"]
+    smalltalk_reply = _handle_small_talk_or_general(message, user, ctx)
+    if smalltalk_reply:
+        conv.context_json = ctx
+        db.commit()
+        return AgentTurnResult(
+            reply=smalltalk_reply,
+            agent_mode="deterministic_nlu",
+            conversation_id=conv.id,
+            tool_calls=tool_calls,
+            cart=current_cart,
+            clarifying_question=smalltalk_reply,
+            latency_ms=round((time.perf_counter() - t0) * 1000, 1),
+        )
+
     new_ctx = extract_constraints_from_text(message, ctx)
 
-    # 6. Ambiguity check -> ask one clarifying question instead of guessing
+    # 6. Ambiguity & ZERO-unfiltered-dump guard:
+    # NEVER dump all 365 restaurants when the message has zero food intent!
+    has_prior_dish_or_cart = bool(
+        ctx.get("last_dish_id") or ctx.get("last_recommendations") or current_cart["items"]
+    )
+    has_action_intent = bool(
+        re.search(r"\b(D\d{4}|R\d{3})\b", message, re.I)
+        or new_ctx.get("restaurant_id")
+        or (
+            has_prior_dish_or_cart
+            and (
+                any(p in low for p in ["remove one", "decrease", "minus one", "add two", "make it two", "add 2", "add one", "add 1", "add it"])
+                or re.search(r"\b(?:change|set|update)\s+(?:qty|quantity)\s+(?:to\s+)?(\d{1,2})\b", low)
+            )
+        )
+    )
+    has_diet_or_allergen_filter = bool(
+        (new_ctx.get("diet") and new_ctx.get("diet") != user.diet)
+        or (set(new_ctx.get("allergens") or []) - set(user.allergens or []))
+        or re.search(r"\b(?:jain|veg|vegetarian|eggetarian|non[-\s]?veg|no\s+onion|onion\s+garlic\s+free)\b", low)
+    )
     has_structured_intent = bool(
         new_ctx.get("preferred_temps")
         or new_ctx.get("required_tags")
+        or new_ctx.get("avoid_tags")
         or new_ctx.get("nutrition_goals")
         or new_ctx.get("query")
         or new_ctx.get("cuisine")
@@ -990,13 +1123,27 @@ def _run_deterministic_agent(
         or new_ctx.get("sort_by")
         or new_ctx.get("min_spice") is not None
         or new_ctx.get("max_spice") is not None
+        or new_ctx.get("min_price") is not None
         or new_ctx.get("max_price") is not None
         or new_ctx.get("max_eta_minutes") is not None
+        or new_ctx.get("min_rating") is not None
         or new_ctx.get("_turn_is_rejection")
+        or has_diet_or_allergen_filter
+        or _is_explicit_browse_request(low)
     )
-    if has_structured_intent:
+    if has_structured_intent or has_action_intent:
         new_ctx["_vague_count"] = 0
-    clarify = None if has_structured_intent else _is_ambiguous_request(message, new_ctx, current_cart["items"])
+    clarify = None if (has_structured_intent or has_action_intent) else _is_ambiguous_request(message, new_ctx, current_cart["items"])
+    if not clarify and not has_structured_intent and not has_action_intent:
+        # Unrecognized non-food / conversational message: ask warmly instead of dumping 365 dishes!
+        fallback_prompts = [
+            "I’m here to help you order food! What are you craving — maybe something **spicy**, **crispy**, **cold dessert**, or a budget like **₹200–₹400**?",
+            "Not quite sure what dish that maps to yet — tell me a **cuisine**, **mood** (*hot*, *light*, *comfort*), or **price range** and I’ll find the best options!",
+            "I mostly speak food! Try asking for *'masala dosa'*, *'hot veg dinner under ₹350'*, or *'zero sugar high protein'*.",
+        ]
+        n = int(new_ctx.get("_vague_count", 0))
+        new_ctx["_vague_count"] = n + 1
+        clarify = fallback_prompts[n % len(fallback_prompts)]
     if clarify:
         conv.context_json = new_ctx
         db.commit()
@@ -1162,6 +1309,7 @@ def _run_deterministic_agent(
         "city": new_ctx.get("city") or user.city,
         "diet": new_ctx.get("diet"),
         "allergens": new_ctx.get("allergens"),
+        "min_price": new_ctx.get("min_price"),
         "max_price": new_ctx.get("max_price"),
         "max_eta_minutes": new_ctx.get("max_eta_minutes"),
         "min_rating": new_ctx.get("min_rating"),
@@ -1388,29 +1536,42 @@ def _run_deterministic_agent(
             parts.append("Tap **Add** on a dish (or ask for *'spicier'*, *'milder'*, *'cheaper'*, *'faster'*, or *'different options'*). I’ll always show a preview before placing an order.")
         reply_text = "\n\n".join(parts)
     else:
-        # Unsuccessful search: explain clearly what couldn't be satisfied; preserve avoid_tags & keep alternatives SEPARATE
+        # Unsuccessful search: explain clearly what couldn't be satisfied; preserve avoid_tags, spice & honest price range!
+        has_price_filter = (new_ctx.get("min_price") is not None or new_ctx.get("max_price") is not None)
+        want_high_price = bool(new_ctx.get("min_price") is not None and new_ctx.get("min_price") >= 300)
         fallback_args = {
             "city": new_ctx.get("city") or user.city,
             "diet": new_ctx.get("diet"),
             "allergens": new_ctx.get("allergens"),
+            "min_spice": new_ctx.get("min_spice"),
+            "max_spice": new_ctx.get("max_spice"),
             "avoid_tags": new_ctx.get("avoid_tags") or None,
             "preferred_temps": new_ctx.get("preferred_temps") or None,
             "nutrition_goals": new_ctx.get("nutrition_goals") or None,
-            "limit": 16,
+            "sort_by": "price_desc" if want_high_price else ("price_asc" if new_ctx.get("max_price") is not None else "relevance"),
+            "limit": 50,
         }
         alt_res = tool_search_restaurants(db, user, **fallback_args, channel="agent")
-        alts = _diversify_dishes(alt_res.get("dishes", []), 4)
-        if not alts and not active_goals and new_ctx.get("preferred_temps"):
-            # Try relaxing temperature only, still preserving avoid_tags & hard diet/allergens
+        all_alts_pool = alt_res.get("dishes", [])
+        actual_min_p = min((d["price"] for d in all_alts_pool), default=None)
+        actual_max_p = max((d["price"] for d in all_alts_pool), default=None)
+        alts = _diversify_dishes(all_alts_pool, 4)
+        if want_high_price and alts:
+            alts.sort(key=lambda d: (-d["price"], -d["rating"]))
+        if not alts and not active_goals and (new_ctx.get("preferred_temps") or new_ctx.get("min_spice") or new_ctx.get("max_spice")):
             alt_res = tool_search_restaurants(
                 db, user,
                 city=new_ctx.get("city") or user.city,
                 diet=new_ctx.get("diet"),
                 allergens=new_ctx.get("allergens"),
                 avoid_tags=new_ctx.get("avoid_tags") or None,
-                limit=16,
+                sort_by="price_desc" if want_high_price else "relevance",
+                limit=50,
             )
-            alts = _diversify_dishes(alt_res.get("dishes", []), 4)
+            all_alts_pool = alt_res.get("dishes", [])
+            actual_min_p = min((d["price"] for d in all_alts_pool), default=None)
+            actual_max_p = max((d["price"] for d in all_alts_pool), default=None)
+            alts = _diversify_dishes(all_alts_pool, 4)
         if not alts and active_goals:
             alt_res = tool_search_restaurants(
                 db, user,
@@ -1451,6 +1612,20 @@ def _run_deterministic_agent(
             )
             if new_ctx.get("exclude_dish_ids"):
                 parts.append("Would you like me to relax your price/time limit, switch to another city, or include dishes you saw earlier?")
+        elif has_price_filter and actual_min_p is not None and actual_max_p is not None:
+            want_txt = _describe_intent_label(new_ctx)
+            req_range = (
+                f"**₹{new_ctx['min_price']}–₹{new_ctx['max_price']}**"
+                if new_ctx.get("min_price") is not None and new_ctx.get("max_price") is not None
+                else f"**above ₹{new_ctx['min_price']}**"
+                if new_ctx.get("min_price") is not None
+                else f"**under ₹{new_ctx['max_price']}**"
+            )
+            parts.append(
+                f"There are no single **{want_txt or 'matching'}** dishes in **{applied.get('city') or user.city}** "
+                f"priced {req_range} (single dishes here range from **₹{actual_min_p} to ₹{actual_max_p}** "
+                f"under your safety rules: `{applied['diet']}`, avoiding `{', '.join(applied['allergens']) or 'none'}`)."
+            )
         elif new_ctx.get("required_tags") or new_ctx.get("avoid_tags"):
             want_txt = _describe_intent_label(new_ctx)
             avoid_txt = f" (excluding {', '.join(new_ctx['avoid_tags'])})" if new_ctx.get("avoid_tags") else ""
@@ -1468,12 +1643,13 @@ def _run_deterministic_agent(
             s_lines = "\n".join(f"- {s['label']}" for s in negotiation["suggestions"][:3])
             parts.append(f"**Options you can approve:**\n{s_lines}")
         if alts:
-            label = (
-                "**Closest ingredient-based alternatives (NOT nutritionally verified):**"
-                if active_goals
-                else "**Safe alternatives matching your profile:**"
-            )
-            parts.append(label + "\n" + _format_dish_lines(alts, 3))
+            if active_goals:
+                label = "**Closest ingredient-based alternatives (NOT nutritionally verified):**"
+            elif has_price_filter and want_high_price:
+                label = "**Highest-priced matching options (you can pair 2–3 dishes to reach your budget range):**"
+            else:
+                label = "**Safe alternatives matching your profile:**"
+            parts.append(label + "\n" + _format_dish_lines(alts, 4))
             dishes = alts
 
         reply_text = "\n\n".join(parts)

@@ -130,6 +130,7 @@ def search_restaurants_and_dishes(
     city: str | None = None,
     diet: str | None = None,
     allergens: list[str] | None = None,
+    min_price: int | None = None,
     max_price: int | None = None,
     max_eta_minutes: int | None = None,
     min_rating: float | None = None,
@@ -230,6 +231,7 @@ def search_restaurants_and_dishes(
         user_lng=user.lng,
         query=query,
         cuisine=cuisine,
+        min_price=min_price,
         max_price=max_price,
         max_eta_minutes=max_eta_minutes,
         min_rating=min_rating,
@@ -274,6 +276,8 @@ def search_restaurants_and_dishes(
 
     if sort_by == "price_asc":
         eligible_recs.sort(key=lambda x: (x.price, -x.rank_score, x.eta_minutes))
+    elif sort_by == "price_desc":
+        eligible_recs.sort(key=lambda x: (-x.price, -x.rank_score, x.eta_minutes))
     elif sort_by == "eta_asc":
         eligible_recs.sort(key=lambda x: (x.eta_minutes, -x.rank_score, x.price))
     elif sort_by == "rating_desc":
