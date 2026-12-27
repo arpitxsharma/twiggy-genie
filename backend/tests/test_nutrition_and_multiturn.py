@@ -173,3 +173,38 @@ def test_change_only_one_constraint_spice(client):
         assert rec["veg_type"] == "veg"
         assert "peanut" not in rec["allergens"]
         assert base_dish_name(rec["name"]) not in SWEET_OR_STREET_TRAPS
+
+
+def test_cravings_unlisted_dishes_and_varied_replies(client):
+    h = _eval_headers(client, diet="veg", allergens=[], city="Bengaluru")
+
+    # 1. "something crispy" must return real crispy dishes, NOT a clarifying loop
+    crispy = client.post("/api/chat", json={"message": "something crispy"}, headers=h).json()
+    assert crispy["clarifying_question"] is None
+    assert len(crispy["recommendations"]) >= 2
+    assert "crispy" in crispy["reply"].lower()
+
+    # 2. "french fries" must honestly note it's not on the menu & offer crispy picks
+    fries = client.post("/api/chat", json={"message": "french fries"}, headers=h).json()
+    assert fries["clarifying_question"] is None
+    assert "french fries" in fries["reply"].lower()
+    assert "don’t see" in fries["reply"].lower() or "don't see" in fries["reply"].lower()
+    assert len(fries["recommendations"]) >= 2
+
+    # 3. "something chalant" must respond warmly with real picks, NOT repeat the generic question
+    chalant = client.post("/api/chat", json={"message": "something chalant"}, headers=h).json()
+    assert chalant["clarifying_question"] is None
+    assert len(chalant["recommendations"]) >= 2
+
+    # 4. Repeated vague prompts must vary phrasing instead of repeating identically
+    v1 = client.post("/api/chat", json={"message": "hi"}, headers=h).json()
+    conv = v1["conversation_id"]
+    v2 = client.post("/api/chat", json={"message": "idk", "conversation_id": conv}, headers=h).json()
+    assert v1["reply"] != v2["reply"]
+
+
+def test_diverse_base_dishes_in_nutrition_recommendations(client):
+    h = _eval_headers(client, diet="veg", allergens=[], city="Pune")
+    r = client.post("/api/chat", json={"message": "zero sugar high protein"}, headers=h).json()
+    bases = [base_dish_name(d["name"]) for d in r["recommendations"][:4]]
+    assert len(set(bases)) >= 2, f"Expected varied base dishes, got: {bases}"

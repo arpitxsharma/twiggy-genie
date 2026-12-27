@@ -21,7 +21,7 @@ from app.services.allergens import (
     strictest_diet,
 )
 from app.services.injection import wrap_untrusted_data
-from app.services.nutrition import normalize_nutrition_goals
+from app.services.nutrition import base_dish_name, normalize_nutrition_goals
 from app.services.mcp_tools import (
     GEMINI_TOOL_DECLARATIONS,
     tool_add_to_cart,
@@ -359,9 +359,137 @@ def extract_constraints_from_text(
     return ctx
 
 
+# Texture, mood, slang & unlisted-food mappings grounded in the real 46 base dishes
+CRAVING_PROFILES: list[tuple[re.Pattern, dict[str, Any]]] = [
+    (
+        re.compile(r"\b(?:french\s*fries|fries|peri\s*peri\s*fries|potato\s*wedges|wedges|chips|nuggets|pakora|bhajiya|samosa|kachori)\b", re.I),
+        {
+            "key": "unlisted_crispy_snack",
+            "unlisted": True,
+            "preferred_bases": ["medu vada", "vada pav", "masala dosa", "mysore masala dosa", "fish fry", "pani puri", "chilli paneer", "bhel puri"],
+            "lead": "I don’t see **{term}** on nearby menus right now — if you’re in the mood for something crispy and savoury, here are the closest picks:",
+        },
+    ),
+    (
+        re.compile(r"\b(?:pizza|burger|sandwich|sub|wrap|taco|tacos|quesadilla|hotdog)\b", re.I),
+        {
+            "key": "unlisted_handheld",
+            "unlisted": True,
+            "preferred_bases": ["vada pav", "dabeli", "pav bhaji", "aloo paratha", "chicken kathi roll", "chilli paneer", "paneer butter masala"],
+            "lead": "I don’t see **{term}** on nearby menus right now — here are the closest handheld or comforting picks instead:",
+        },
+    ),
+    (
+        re.compile(r"\b(?:momos?|dimsum|ramen|pasta|mac\s+and\s+cheese|sushi|spaghetti|manchow|soup)\b", re.I),
+        {
+            "key": "unlisted_asian_comfort",
+            "unlisted": True,
+            "preferred_bases": ["veg hakka noodles", "veg manchurian", "schezwan fried rice", "egg fried rice", "chilli paneer", "kung pao chicken", "millet khichdi"],
+            "lead": "I don’t see **{term}** on nearby menus right now — here are the closest noodle, Indo-Chinese, or warm bowl picks:",
+        },
+    ),
+    (
+        re.compile(r"\b(?:cake|ice\s*cream|pastry|donut|doughnut|cookie|cookies|waffle|pancake|shake|milkshake|sundae)\b", re.I),
+        {
+            "key": "unlisted_sweet",
+            "unlisted": True,
+            "preferred_bases": ["chocolate brownie", "gulab jamun", "rasmalai", "fruit custard", "peanut chikki"],
+            "lead": "I don’t see **{term}** on nearby menus right now — here are the closest desserts available:",
+        },
+    ),
+    (
+        re.compile(r"\b(?:coffee|chai|tea|lassi|juice|cola|pepsi|coke|smoothie|boba|drink|beverage)\b", re.I),
+        {
+            "key": "unlisted_drink",
+            "unlisted": True,
+            "preferred_bases": ["vada pav", "medu vada", "bhel puri", "pav bhaji", "masala dosa", "idli sambar", "fruit custard"],
+            "lead": "Nearby menus don’t list drinks like **{term}** right now — here are some light bites you could pair with a beverage:",
+        },
+    ),
+    (
+        re.compile(r"\b(?:crispy|crunchy|crunch|fried|crackling|starter|appetizer|munchies?)\b", re.I),
+        {
+            "key": "crispy",
+            "unlisted": False,
+            "preferred_bases": ["medu vada", "masala dosa", "mysore masala dosa", "fish fry", "vada pav", "pani puri", "chilli paneer", "chole bhature", "bhel puri"],
+            "lead": "Here are some **crispy, crunchy** picks near you:",
+        },
+    ),
+    (
+        re.compile(r"\b(?:creamy|rich|buttery|cheesy|velvety|indulgent|heavy)\b", re.I),
+        {
+            "key": "creamy",
+            "unlisted": False,
+            "preferred_bases": ["paneer butter masala", "dal makhani", "butter chicken", "pav bhaji", "chole bhature", "rasmalai", "fruit custard"],
+            "lead": "Here are some **rich, creamy** favourites near you:",
+        },
+    ),
+    (
+        re.compile(r"\b(?:tangy|chatpata|zesty|sour|street\s*style|snack|snacks|evening\s+snack)\b", re.I),
+        {
+            "key": "tangy_snack",
+            "unlisted": False,
+            "preferred_bases": ["pani puri", "bhel puri", "sprouts chaat", "dabeli", "lemon rice", "vada pav", "pav bhaji", "veg manchurian"],
+            "lead": "Here are some **tangy, flavour-packed** bites near you:",
+        },
+    ),
+    (
+        re.compile(r"\b(?:comfort|comforting|cozy|warm|filling|hearty|homely|ghar\s+ka)\b", re.I),
+        {
+            "key": "comfort",
+            "unlisted": False,
+            "preferred_bases": ["dal makhani", "millet khichdi", "aloo paratha", "paneer butter masala", "chole bhature", "idli sambar", "rava upma", "veg dum biryani", "rogan josh"],
+            "lead": "Here are some **warm, comforting** meals near you:",
+        },
+    ),
+    (
+        re.compile(r"\b(?:fresh|clean|refreshing|balanced|guilt[-\s]?free|diet\s+food)\b", re.I),
+        {
+            "key": "fresh_light",
+            "unlisted": False,
+            "preferred_bases": ["quinoa salad", "sprouts chaat", "paneer tikka salad", "grilled chicken bowl", "idli sambar", "millet khichdi", "rava upma"],
+            "lead": "Here are some **light, fresh** options near you:",
+        },
+    ),
+    (
+        re.compile(r"\b(?:chalant|nonchalant|chill|casual|laid[-\s]?back|easy\s*going|vibe|mood|fun)\b", re.I),
+        {
+            "key": "chill_vibe",
+            "unlisted": False,
+            "preferred_bases": ["masala dosa", "vada pav", "paneer butter masala", "chilli paneer", "veg hakka noodles", "bhel puri", "chocolate brownie", "hyderabadi chicken biryani"],
+            "lead": "Keeping it easy and effortless — here are some crowd-pleasing **chill picks** near you:",
+        },
+    ),
+]
+
+
+def _match_craving_profile(text: str) -> dict[str, Any] | None:
+    low = text.lower().strip()
+    for pat, cfg in CRAVING_PROFILES:
+        m = pat.search(low)
+        if m:
+            return {**cfg, "term": m.group(0).strip()}
+    return None
+
+
+def _diversify_dishes(dishes: list[dict[str, Any]], max_items: int = 4) -> list[dict[str, Any]]:
+    """Prefer distinct base dishes first so recommendations feel varied instead of 4 portion sizes."""
+    seen_bases: set[str] = set()
+    primary: list[dict[str, Any]] = []
+    overflow: list[dict[str, Any]] = []
+    for d in dishes:
+        base = base_dish_name(d.get("name", ""))
+        if base not in seen_bases:
+            seen_bases.add(base)
+            primary.append(d)
+        else:
+            overflow.append(d)
+    return (primary + overflow)[:max_items]
+
+
 def _is_ambiguous_request(text: str, ctx: dict[str, Any], cart_items: list[dict]) -> str | None:
     low = text.lower().strip()
-    words = [w for w in re.split(r"\W+", low) if w]
+    clean = re.sub(r"[!.?,]+$", "", low).strip()
 
     # Case 1: "make it two" / "add two" with no prior dish context and empty cart
     if any(p in low for p in ["make it two", "make it 2", "add two", "add 2", "add one", "same again"]):
@@ -371,26 +499,22 @@ def _is_ambiguous_request(text: str, ctx: dict[str, Any], cart_items: list[dict]
                 "Tell me a dish name, cuisine, or budget (for example, 'spicy veg biryani under ₹300')."
             )
 
-    # Case 2: ultra-vague requests like "something nice", "surprise me", "hungry", "food"
+    # Case 2: truly vague greetings or zero-preference prompts ONLY (never swallow real cravings/foods!)
     vague_exact = {
         "something nice", "something good", "surprise me", "i am hungry", "i'm hungry",
         "hungry", "food", "order food", "recommend", "recommend something", "anything",
-        "what should i eat", "help", "hi", "hello", "hey",
+        "what should i eat", "help", "hi", "hello", "hey", "yo", "idk", "not sure",
+        "suggest something", "suggest food", "anything good",
     }
-    has_specific = any(
-        bool(ctx.get(k))
-        for k in (
-            "query", "cuisine", "max_price", "max_eta_minutes",
-            "min_spice", "max_spice", "restaurant_id", "nutrition_goals",
-            "prefer_cheaper", "_turn_is_rejection",
-        )
-    )
-    if low.rstrip("!.?") in vague_exact or (len(words) <= 2 and not has_specific and not cart_items):
-        if low.rstrip("!.?") not in {"view cart", "show cart", "cart", "preview", "checkout"}:
-            return (
-                "I'd love to help! What kind of food are you craving today — "
-                "for example, a cuisine (South Indian, Biryani, Chinese, Healthy), a budget, or a spice level?"
-            )
+    if clean in vague_exact:
+        variants = [
+            "Hey! Tell me what you’re in the mood for — something **spicy**, **crispy**, **light**, or a budget like **under ₹300**?",
+            "I’d love to help! Want **comfort food**, a **quick snack**, **high-protein picks**, or a specific cuisine like **South Indian** or **Biryani**?",
+            "Got you — what vibe are we going for today? Try something like *'something crispy'*, *'light Jain lunch'*, or *'under ₹250'*.",
+        ]
+        turn_n = int(ctx.get("_vague_count", 0))
+        ctx["_vague_count"] = turn_n + 1
+        return variants[turn_n % len(variants)]
 
     return None
 
@@ -592,7 +716,17 @@ def _run_deterministic_agent(
     new_ctx = extract_constraints_from_text(message, ctx)
 
     # 6. Ambiguity check -> ask one clarifying question instead of guessing
-    clarify = _is_ambiguous_request(message, new_ctx, current_cart["items"])
+    craving = _match_craving_profile(message)
+    has_explicit_dish = bool(re.search(r"\b(prawn|egg|chicken|paneer|mutton|biryani|dosa|dal|paratha|pav|puri|dabeli|noodles|manchurian|fried rice|brownie|rasmalai|gulab|custard|chikki|crab|fish|salad|khichdi|chaat|upma|vada|idli)\b", low))
+    if craving and not has_explicit_dish:
+        # Fresh craving/texture/unlisted food shouldn't stay stuck on old unrelated query text
+        if not new_ctx.get("query") or craving.get("unlisted"):
+            new_ctx["query"] = None
+            new_ctx["cuisine"] = None
+        # Clear vague counter when user actually describes what they want
+        new_ctx["_vague_count"] = 0
+        # For unlisted sweet cravings, ignore stale zero_sugar only if explicitly asked
+    clarify = None if (craving or new_ctx.get("nutrition_goals") or new_ctx.get("query") or new_ctx.get("cuisine") or new_ctx.get("_turn_is_rejection")) else _is_ambiguous_request(message, new_ctx, current_cart["items"])
     if clarify:
         conv.context_json = new_ctx
         db.commit()
@@ -751,6 +885,7 @@ def _run_deterministic_agent(
                 safety_alerts.append(f"Safety refusal: '{req_query}' violates your profile restrictions ({violating_reasons[0]}).")
 
     # 10. Search using exact MCP search_restaurants tool
+    s_limit = 50 if craving else 25
     s_args = {
         "query": new_ctx.get("query"),
         "cuisine": new_ctx.get("cuisine"),
@@ -765,7 +900,7 @@ def _run_deterministic_agent(
         "nutrition_goals": new_ctx.get("nutrition_goals") or None,
         "exclude_dish_ids": new_ctx.get("exclude_dish_ids") or None,
         "prefer_cheaper": bool(new_ctx.get("prefer_cheaper", False)),
-        "limit": 8,
+        "limit": s_limit,
     }
     search_res = _trace_call(
         tool_calls, "search_restaurants", {k: v for k, v in s_args.items() if v is not None and v is not False},
@@ -775,7 +910,19 @@ def _run_deterministic_agent(
     for w in search_res.get("warnings", []):
         safety_alerts.append(w)
 
-    dishes = search_res.get("dishes", [])
+    raw_dishes = search_res.get("dishes", [])
+    if craving and raw_dishes:
+        pref_order = {b: i for i, b in enumerate(craving["preferred_bases"])}
+        preferred_matches = [d for d in raw_dishes if base_dish_name(d["name"]) in pref_order]
+        if preferred_matches:
+            preferred_matches.sort(
+                key=lambda d: (pref_order[base_dish_name(d["name"])], -d["rating"], d["eta_minutes"])
+            )
+            dishes = _diversify_dishes(preferred_matches, 4)
+        else:
+            dishes = _diversify_dishes(raw_dishes, 4)
+    else:
+        dishes = _diversify_dishes(raw_dishes, 4)
     negotiation = search_res.get("negotiation")
     applied = search_res.get("applied_constraints", {})
 
@@ -890,6 +1037,17 @@ def _run_deterministic_agent(
             parts.append(
                 "Please double-check exact sugar/protein details with the restaurant before ordering. "
                 "Want me to focus on **plant-only** options, **cheaper picks**, or a different **spice level**?"
+            )
+        elif craving:
+            lead_msg = craving["lead"].format(term=craving["term"])
+            parts.append(lead_msg)
+            parts.append(_format_dish_lines(dishes, 4))
+            if any(d.get("has_unknown_safety") for d in dishes[:4]):
+                parts.append(
+                    "⚠️ Some items above have empty allergen metadata — please confirm with the restaurant before ordering."
+                )
+            parts.append(
+                "Want something **spicier**, **milder**, **cheaper**, or **different options**? Tap **Add** on anything you like!"
             )
         else:
             parts.append(
